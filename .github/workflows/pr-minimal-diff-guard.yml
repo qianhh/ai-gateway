@@ -1,0 +1,61 @@
+name: PR Minimal Diff Guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check-minimal-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check Go module & Proto files
+        id: file_check
+        run: |
+          CHANGED_FILES=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
+          echo "Changed files:"
+          echo "$CHANGED_FILES"
+
+          # 1. Block accidental changes to go.mod / go.sum unless [deps] is in the PR title
+          if echo "$CHANGED_FILES" | grep -E '^(go\.mod|go\.sum)$' > /dev/null; then
+            if [[ "${{ github.event.pull_request.title }}" != *"[deps]"* ]]; then
+              echo "::error::Unauthorized modification to go.mod or go.sum detected! Add [deps] to the PR title if dependency changes are intentional."
+              exit 1
+            fi
+          fi
+
+          # 2. Block accidental changes to .proto or generated .pb.go unless [proto] is in the PR title
+          if echo "$CHANGED_FILES" | grep -E '\.(proto|pb\.go)$' > /dev/null; then
+            if [[ "${{ github.event.pull_request.title }}" != *"[proto]"* ]]; then
+              echo "::error::Unauthorized modification to .proto or .pb.go files detected! Add [proto] to the PR title if contract changes are intentional."
+              exit 1
+            fi
+          fi
+
+      - name: Check Diff Size Threshold
+        run: |
+          # Count added and deleted lines in non-test Go files
+          STATS=$(git diff --numstat origin/${{ github.base_ref }}...HEAD -- '*.go' ':!*_test.go')
+          ADD=0
+          DEL=0
+          while read -r a d f; do
+            [[ -z "$a" ]] && continue
+            ADD=$((ADD + a))
+            DEL=$((DEL + d))
+          done <<< "$STATS"
+          
+          TOTAL=$((ADD + DEL))
+          echo "Core non-test Go code diff stats: +${ADD} / -${DEL} (Total: ${TOTAL} lines)"
+
+          # Warn if non-test Go changes exceed 300 lines
+          if [ "$TOTAL" -gt 300 ]; then
+            echo "::warning::Non-test Go code changes exceed 300 lines (current: ${TOTAL}). Please review for opportunistic refactoring or scope creep."
+          fi
