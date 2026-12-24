@@ -1,0 +1,104 @@
+package http
+
+import (
+	"context"
+	"net"
+	nethttp "net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/gin-gonic/gin"
+)
+
+func TestHealthEndpoints(t *testing.T) {
+	s := NewServer(":0")
+
+	tests := []struct {
+		path       string
+		wantStatus int
+	}{
+		{path: "/healthz", wantStatus: nethttp.StatusOK},
+		{path: "/readyz", wantStatus: nethttp.StatusOK},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			req := httptest.NewRequest(nethttp.MethodGet, tt.path, nil)
+			recorder := httptest.NewRecorder()
+			s.Engine().ServeHTTP(recorder, req)
+			if recorder.Code != tt.wantStatus {
+				t.Errorf("status = %d, want %d", recorder.Code, tt.wantStatus)
+			}
+		})
+	}
+
+	s.SetReady(false)
+	req := httptest.NewRequest(nethttp.MethodGet, "/readyz", nil)
+	recorder := httptest.NewRecorder()
+	s.Engine().ServeHTTP(recorder, req)
+	if recorder.Code != nethttp.StatusServiceUnavailable {
+		t.Errorf("readyz status after shutdown = %d, want %d", recorder.Code, nethttp.StatusServiceUnavailable)
+	}
+}
+
+func TestShutdownDrainsInFlightRequest(t *testing.T) {
+	s := NewServer(":0")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s.Engine().GET("/slow", func(c *gin.Context) {
+		close(started)
+		<-release
+		c.Status(nethttp.StatusOK)
+	})
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serveDone := make(chan error, 1)
+	go func() {
+		serveDone <- s.Serve(listener)
+	}()
+
+	requestDone := make(chan error, 1)
+	go func() {
+		resp, err := nethttp.Get("http://" + listener.Addr().String() + "/slow")
+		if err == nil {
+			resp.Body.Close()
+		}
+		requestDone <- err
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("in-flight request did not reach handler")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	shutdownDone := make(chan error, 1)
+	go func() {
+		shutdownDone <- s.Shutdown(ctx)
+	}()
+
+	time.Sleep(50 * time.Millisecond)
+	req := httptest.NewRequest(nethttp.MethodGet, "/readyz", nil)
+	recorder := httptest.NewRecorder()
+	s.Engine().ServeHTTP(recorder, req)
+	if recorder.Code != nethttp.StatusServiceUnavailable {
+		t.Errorf("readyz status during shutdown = %d, want %d", recorder.Code, nethttp.StatusServiceUnavailable)
+	}
+
+	close(release)
+	if err := <-shutdownDone; err != nil {
+		t.Fatalf("Shutdown() error = %v", err)
+	}
+	if err := <-requestDone; err != nil {
+		t.Fatalf("in-flight request error = %v", err)
+	}
+	if err := <-serveDone; err != nil {
+		t.Fatalf("Serve() error = %v", err)
+	}
+}

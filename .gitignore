@@ -1,0 +1,51 @@
+# Go build and test artifacts
+/bin/
+/dist/
+/build/
+*.exe
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Go workspace and dependency caches
+vendor/
+.cache/
+
+# Environment and secret files
+.env
+.env.*
+!.env.example
+
+# Temporary and backup files
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+
+# Logs
+*.log
+logs/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Linux
+.directory
+
+# Editors and IDEs
+.idea/
+.vscode/
