@@ -12,6 +12,33 @@
 - **Protect Exported Signatures**: Unless explicitly requested, do not alter existing exported struct fields, function signatures, or interface definitions.
 - **Targeted Unit Tests Only**: Only add `*_test.go` test cases for newly added or modified logic (prefer Table-Driven Tests). Do not rewrite existing unrelated tests.
 
+### Comment Conventions
+
+- **Write comments for intent, not mechanics.** Explain rationale, invariants, concurrency or lifecycle constraints, compatibility boundaries, security assumptions, and non-obvious fallbacks. Omit comments that restate the adjacent code.
+- **Write Go comments in English.** GoDoc starts with the exact exported name and uses a complete sentence. Package comments should describe package responsibility only when it is not obvious from the package name and public API.
+- **Comment exported APIs when their contract is non-trivial.** This includes exported packages, types, interfaces, constants, variables, functions, methods, and exported fields whose meaning or constraints cannot be inferred from their names. Do not add GoDoc solely to satisfy a linter if the declaration is already self-explanatory.
+- **Keep comments close to the behavior they explain.** Do not put copyright, author, change history, ticket, or task status claims in ordinary code comments. Update or remove comments when the implementation changes.
+- **Use standard Go comment forms.** Use `//` for normal comments and keep directives such as `//go:` on their own line. Use block comments only for long package documentation or generated-code headers.
+- **Use TODO comments sparingly.** Format as `// TODO(owner): explain the remaining work and why it is deferred.` Use the repository's issue or owner convention when one exists; do not add TODOs for completed or routine tasks.
+- **Keep tests and generated code clean.** Tests need comments only for non-obvious setup or invariants, not to narrate assertions. Preserve generated-file headers and generated output; never hand-edit a generated `.pb.go` file for a comment-only change.
+- **Repository documentation can be bilingual.** Keep README and architecture documents in the project's established language sections. Code samples and identifiers should match their surrounding documentation.
+
+```go
+// Config.Validate rejects values that could make the HTTP listener fail at startup.
+func (c Config) Validate() error {
+	// Keep validation here because callers must share the same startup guarantees.
+	return nil
+}
+```
+
+```go
+// BAD: This loops over the deployments.
+for _, deployment := range deployments {
+	// BAD: It sends the request.
+	sender.Send(deployment)
+}
+```
+
 ## 3. PR Delivery Standards
 - **Plan Before Coding**: Before making any edits, list the target files to be modified along with a brief summary of changes for each file.
 - **Self-Check Diff**: Before submitting the PR, inspect `git diff --stat` to ensure no temporary debug code, stray blank lines, or unrelated file changes are included.
