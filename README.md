@@ -2,7 +2,7 @@
 
 AI Gateway is a design project for a multi-tenant Go AI gateway. It aims to provide a unified, OpenAI-compatible model interface and handle upstream provider integration, streaming responses, authentication, traffic governance, routing, and failure management.
 
-> This repository currently contains architecture documentation; it does not yet include a runnable gateway implementation.
+> The HTTP runtime currently provides health checks and the validated Chat Completions request boundary. Authentication, rate limiting, and provider execution are not yet integrated.
 
 ## Goals
 
@@ -55,10 +55,12 @@ Server settings:
 | --- | --- | --- |
 | `GATEWAY_ADDR` | `:8080` | HTTP listen address in `host:port` format |
 | `GATEWAY_SHUTDOWN_TIMEOUT` | `30s` | Maximum duration to drain in-flight requests during shutdown |
+| `GATEWAY_MAX_REQUEST_BODY_BYTES` | `1048576` | Maximum accepted request body size in bytes |
 
-Health endpoints:
+Endpoints:
 
 - `GET /healthz`: liveness check; remains successful while the process is running.
 - `GET /readyz`: readiness check; returns `503` once shutdown starts.
+- `POST /v1/chat/completions`: validates the documented initial request fields and returns a stable JSON error when validation fails. Requests cannot be completed until a chat completion executor is configured.
 
 On `SIGINT` or `SIGTERM`, the server stops accepting new connections and drains in-flight requests within `GATEWAY_SHUTDOWN_TIMEOUT`.

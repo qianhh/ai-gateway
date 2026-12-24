@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/qianhh/ai-gateway/internal/config"
+	"github.com/qianhh/ai-gateway/internal/transport/http/handler"
 )
 
 // Server owns the HTTP listener, router, and readiness state.
@@ -19,8 +22,13 @@ type Server struct {
 
 // NewServer creates a server that begins in the ready state.
 func NewServer(addr string) *Server {
+	return NewServerWithChatCompletionExecutor(addr, config.DefaultMaxRequestBodyBytes, nil)
+}
+
+// NewServerWithChatCompletionExecutor creates a server with a configured request limit and executor.
+func NewServerWithChatCompletionExecutor(addr string, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor) *Server {
 	s := &Server{}
-	s.engine = NewRouter(s)
+	s.engine = newRouter(s, maxRequestBodyBytes, executor)
 	s.httpServer = &nethttp.Server{
 		Addr:              addr,
 		Handler:           s.engine,

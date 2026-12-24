@@ -1,0 +1,216 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/gin-gonic/gin"
+)
+
+type testChatCompletionExecutor struct {
+	calls    int
+	response json.RawMessage
+	err      error
+	request  ChatCompletionRequest
+}
+
+func (e *testChatCompletionExecutor) Complete(_ context.Context, request ChatCompletionRequest) (json.RawMessage, error) {
+	e.calls++
+	e.request = request
+	return e.response, e.err
+}
+
+func TestChatCompletionsRejectsInvalidRequestsBeforeExecution(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tests := []struct {
+		name       string
+		body       string
+		maxBytes   int64
+		wantStatus int
+		wantCode   APIErrorCode
+	}{
+		{
+			name:       "malformed JSON",
+			body:       `{"model":`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorInvalidJSON,
+		},
+		{
+			name:       "oversized body",
+			body:       `{"model":"m","messages":[{"role":"user","content":"long"}]}`,
+			maxBytes:   8,
+			wantStatus: http.StatusRequestEntityTooLarge,
+			wantCode:   ErrorRequestTooLarge,
+		},
+		{
+			name:       "missing model",
+			body:       `{"messages":[{"role":"user","content":"hi"}]}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorMissingRequiredParameter,
+		},
+		{
+			name:       "missing messages",
+			body:       `{"model":"m"}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorMissingRequiredParameter,
+		},
+		{
+			name:       "unsupported field",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}],"modalities":["image"]}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorUnsupportedParameter,
+		},
+		{
+			name:       "unsupported nested field",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}],"stream_options":{"include_usage":true,"other":true}}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorUnsupportedParameter,
+		},
+		{
+			name:       "invalid sampling range",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":3}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorInvalidParameter,
+		},
+		{
+			name:       "multimodal message content",
+			body:       `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url"}]}]}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorUnsupportedParameter,
+		},
+		{
+			name:       "conflicting output limits",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}],"max_tokens":8,"max_completion_tokens":8}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorInvalidParameter,
+		},
+		{
+			name:       "trailing JSON value",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}]}{}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorInvalidJSON,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			executor := &testChatCompletionExecutor{response: json.RawMessage(`{"id":"chatcmpl-test"}`)}
+			recorder := serveChatRequest(executor, tt.maxBytes, tt.body, "application/json")
+			if recorder.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d; body = %s", recorder.Code, tt.wantStatus, recorder.Body.String())
+			}
+			var response errorResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode error response: %v", err)
+			}
+			if response.Error.Code != string(tt.wantCode) {
+				t.Errorf("error code = %q, want %q", response.Error.Code, tt.wantCode)
+			}
+			if executor.calls != 0 {
+				t.Errorf("executor calls = %d, want 0", executor.calls)
+			}
+		})
+	}
+}
+
+func TestChatCompletionsAcceptsDocumentedInitialFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executor := &testChatCompletionExecutor{response: json.RawMessage(`{"id":"chatcmpl-test","object":"chat.completion"}`)}
+	body := `{
+		"model":"logical-model",
+		"messages":[{"role":"user","content":"hello"}],
+		"stream":true,
+		"temperature":0.7,
+		"top_p":0.9,
+		"n":1,
+		"stop":["END"],
+		"max_completion_tokens":32,
+		"presence_penalty":0.2,
+		"frequency_penalty":-0.2,
+		"logit_bias":{"12":1},
+		"user":"client",
+		"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"q":{"type":"string"}}}}}],
+		"tool_choice":{"type":"function","function":{"name":"lookup"}},
+		"parallel_tool_calls":true,
+		"response_format":{"type":"json_schema","json_schema":{"name":"answer","schema":{"type":"object"},"strict":true}},
+		"stream_options":{"include_usage":true}
+	}`
+	recorder := serveChatRequest(executor, 2048, body, "application/json; charset=utf-8")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if executor.calls != 1 {
+		t.Fatalf("executor calls = %d, want 1", executor.calls)
+	}
+	if executor.request.Model != "logical-model" || !executor.request.Stream {
+		t.Errorf("executor received request = %#v", executor.request)
+	}
+}
+
+func TestChatCompletionsDoNotExposeExecutorErrors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executor := &testChatCompletionExecutor{err: errors.New("provider credential=secret raw body")}
+	body := `{"model":"m","messages":[{"role":"user","content":"hi"}]}`
+	recorder := serveChatRequest(executor, 1024, body, "application/json")
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadGateway)
+	}
+	if strings.Contains(recorder.Body.String(), "secret") || strings.Contains(recorder.Body.String(), "raw body") {
+		t.Fatalf("response exposed executor error: %s", recorder.Body.String())
+	}
+}
+
+func TestChatCompletionsRejectsInvalidContentType(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executor := &testChatCompletionExecutor{}
+	recorder := serveChatRequest(executor, 1024, `{}`, "text/plain")
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusBadRequest)
+	}
+	if executor.calls != 0 {
+		t.Errorf("executor calls = %d, want 0", executor.calls)
+	}
+}
+
+func TestChatCompletionsEnforcesBodyLimitWithoutContentLength(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executor := &testChatCompletionExecutor{}
+	router := gin.New()
+	router.POST("/v1/chat/completions", ChatCompletions(executor, 8))
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+	request.ContentLength = -1
+	request.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+
+	if recorder.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusRequestEntityTooLarge)
+	}
+	if executor.calls != 0 {
+		t.Errorf("executor calls = %d, want 0", executor.calls)
+	}
+}
+
+func serveChatRequest(executor ChatCompletionExecutor, maxBytes int64, body, contentType string) *httptest.ResponseRecorder {
+	router := gin.New()
+	router.POST("/v1/chat/completions", ChatCompletions(executor, maxBytes))
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Content-Type", contentType)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	return recorder
+}

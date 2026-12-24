@@ -35,7 +35,7 @@ Go AI Gateway replicas
 
 Request processing order:
 
-1. Validate request body size, JSON, required fields, and `model`; generate a gateway request ID and do not trust client-supplied tenant identity.
+1. Validate request body size, JSON, required fields, and `model`; reject bodies larger than the configured `GATEWAY_MAX_REQUEST_BODY_BYTES` (default 1 MiB), generate a gateway request ID, and do not trust client-supplied tenant identity.
 2. Validate the Bearer API key and resolve the tenant, roles, permissions, and key status.
 3. Resolve the logical models and policies visible to the tenant; reject unauthorized models and do not expose other tenants' model catalogs.
 4. Atomically check RPM through Redis, then enter a bounded instance-local admission/priority queue. Check context/deadline while queued and do not reserve spend in advance.
@@ -54,10 +54,10 @@ The initial compatibility scope must be maintained as an explicit capability mat
 
 | Capability | Initial contract |
 | --- | --- |
-| Text `messages`, `model`, `stream`, and common sampling parameters | Supported; validate ranges and defaults per model |
+| Text `messages`, `model`, `stream`, and common sampling parameters | Support non-empty `model` and `messages`, text-only message content, and `stream` (default `false`). Validate `temperature` in [0, 2], `top_p` in [0, 1], positive `n` and output token limits, `stop` as a string or up to four strings, penalties in [-2, 2], and `logit_bias` values in [-100, 100]. Apply additional model-specific capability checks before dispatch. |
 | `tools` / `tool_choice` (function calling) | Supported; validate schemas, normalize non-streaming `tool_calls` and streaming `delta.tool_calls`, and preserve `finish_reason`; the gateway only forwards tool calls and does not execute client tools |
 | `response_format` | Support `json_object` and constrained `json_schema` only for deployments that declare support |
-| Output token limit | Prefer `max_completion_tokens`; explicitly support the `max_tokens` alias for compatible models and define conflict handling |
+| Output token limit | Prefer `max_completion_tokens`; explicitly support the `max_tokens` alias for compatible models and reject requests that set both |
 | `stream_options.include_usage` | When supported, send the final usage chunk before the terminal frame; upstreams are not guaranteed to provide measured usage |
 | Image, audio, video, and other multimodal fields | Not supported initially; return a clear parameter error rather than silently dropping or incorrectly translating them |
 
@@ -84,7 +84,24 @@ Before response headers have been sent, use an HTTP status code and a stable JSO
 }
 ```
 
-Use appropriate status codes: 400 (invalid parameters/format), 401 (missing or invalid credentials), 403 (authenticated but unauthorized), 404 (invisible/nonexistent model), 429 (tenant rate limit/hard quota), and 502/503/504 (upstream or dependency failure/timeout). Do not misreport a provider's 429 as a tenant rate limit; map it to a distinguishable upstream error (usually 503), and forward a retry hint only when an explicit `Retry-After` is available. Map provider credential errors to gateway upstream failures rather than client 401s. The specific `type`, `code`, and HTTP mapping form a stable contract. Error messages must not contain keys, sensitive raw upstream bodies, or data belonging to other tenants.
+Use appropriate status codes: 400 (invalid parameters/format), 401 (missing or invalid credentials), 403 (authenticated but unauthorized), 404 (invisible/nonexistent model), 413 (request body too large), 429 (tenant rate limit/hard quota), and 502/503/504 (upstream or dependency failure/timeout). Do not misreport a provider's 429 as a tenant rate limit; map it to a distinguishable upstream error (usually 503), and forward a retry hint only when an explicit `Retry-After` is available. Map provider credential errors to gateway upstream failures rather than client 401s. The specific `type`, `code`, and HTTP mapping form a stable contract. Error messages must not contain keys, sensitive raw upstream bodies, or data belonging to other tenants.
+
+The initial stable mappings are:
+
+| HTTP status | `type` | `code` |
+| --- | --- | --- |
+| 400 | `invalid_request_error` | `invalid_json`, `invalid_content_type`, `invalid_parameter`, `missing_required_parameter`, `unsupported_parameter` |
+| 401 | `authentication_error` | `missing_api_key`, `invalid_api_key` |
+| 403 | `permission_error` | `permission_denied` |
+| 404 | `invalid_request_error` | `model_not_found` |
+| 413 | `invalid_request_error` | `request_too_large` |
+| 429 | `rate_limit_error` | `tenant_rpm_exceeded`, `tenant_tpm_exceeded`, `tenant_hard_quota_exceeded` |
+| 500 | `server_error` | `internal_error` |
+| 502 | `server_error` | `upstream_error` |
+| 503 | `server_error` | `upstream_rate_limited`, `upstream_unavailable`, `dependency_unavailable` |
+| 504 | `server_error` | `upstream_timeout` |
+
+The response message is selected by the gateway from the mapped code; untrusted provider error text is not returned. Include `Retry-After` only when a valid explicit retry value is available.
 
 ## 4. SSE Streaming Proxy
 
