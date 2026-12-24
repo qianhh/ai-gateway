@@ -1,0 +1,123 @@
+// Package chat defines provider-neutral chat completion domain types.
+package chat
+
+import "encoding/json"
+
+// CompletionRequest contains normalized chat completion inputs.
+type CompletionRequest struct {
+	RequestID           string             `json:"-"`
+	Model               string             `json:"model"`
+	Messages            []Message          `json:"messages"`
+	Stream              bool               `json:"stream"`
+	Temperature         *float64           `json:"temperature,omitempty"`
+	TopP                *float64           `json:"top_p,omitempty"`
+	N                   *int               `json:"n,omitempty"`
+	Stop                json.RawMessage    `json:"stop,omitempty"`
+	MaxTokens           *int               `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int               `json:"max_completion_tokens,omitempty"`
+	PresencePenalty     *float64           `json:"presence_penalty,omitempty"`
+	FrequencyPenalty    *float64           `json:"frequency_penalty,omitempty"`
+	LogitBias           map[string]float64 `json:"logit_bias,omitempty"`
+	User                string             `json:"user,omitempty"`
+	Tools               []Tool             `json:"tools,omitempty"`
+	ToolChoice          json.RawMessage    `json:"tool_choice,omitempty"`
+	ParallelToolCalls   *bool              `json:"parallel_tool_calls,omitempty"`
+	ResponseFormat      *ResponseFormat    `json:"response_format,omitempty"`
+	StreamOptions       *StreamOptions     `json:"stream_options,omitempty"`
+	IncludeUsage        bool               `json:"-"`
+}
+
+// Message contains a text message or an assistant tool-call message.
+type Message struct {
+	Role       string          `json:"role"`
+	Content    json.RawMessage `json:"content"`
+	Name       string          `json:"name,omitempty"`
+	ToolCallID string          `json:"tool_call_id,omitempty"`
+	ToolCalls  []ToolCall      `json:"tool_calls,omitempty"`
+}
+
+// Tool describes a function tool.
+type Tool struct {
+	Type     string       `json:"type"`
+	Function ToolFunction `json:"function"`
+}
+
+// ToolFunction contains the public function schema.
+type ToolFunction struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Strict      *bool           `json:"strict,omitempty"`
+}
+
+// ToolCall contains a function call in a message.
+type ToolCall struct {
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
+}
+
+// ToolCallFunction contains a function call name and JSON arguments.
+type ToolCallFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
+
+// ResponseFormat contains the supported structured output settings.
+type ResponseFormat struct {
+	Type       string            `json:"type"`
+	JSONSchema *JSONSchemaFormat `json:"json_schema,omitempty"`
+}
+
+// JSONSchemaFormat describes a constrained JSON schema.
+type JSONSchemaFormat struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description,omitempty"`
+	Schema      json.RawMessage `json:"schema"`
+	Strict      *bool           `json:"strict,omitempty"`
+}
+
+// StreamOptions contains supported streaming options.
+type StreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
+}
+
+// Response contains a normalized non-streaming completion.
+type Response struct {
+	ID      string
+	Object  string
+	Created int64
+	Model   string
+	Choices []Choice
+	Usage   *Usage
+}
+
+// Choice contains a normalized non-streaming completion choice.
+type Choice struct {
+	Index        int
+	Message      Message
+	FinishReason *string
+}
+
+// Usage contains normalized token accounting.
+type Usage struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
+}
+
+// StreamChunk contains a normalized streaming completion chunk.
+type StreamChunk struct {
+	ID      string
+	Object  string
+	Created int64
+	Model   string
+	Choices []StreamChoice
+}
+
+// StreamChoice contains the normalized delta for one streaming choice.
+type StreamChoice struct {
+	Index        int
+	Delta        Message
+	FinishReason *string
+}

@@ -14,6 +14,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
 // ChatCompletionExecutor executes a validated chat completion request.
@@ -22,81 +24,31 @@ type ChatCompletionExecutor interface {
 }
 
 // ChatCompletionRequest contains the supported initial chat completion fields.
-type ChatCompletionRequest struct {
-	Model               string                  `json:"model"`
-	Messages            []ChatCompletionMessage `json:"messages"`
-	Stream              bool                    `json:"stream"`
-	Temperature         *float64                `json:"temperature,omitempty"`
-	TopP                *float64                `json:"top_p,omitempty"`
-	N                   *int                    `json:"n,omitempty"`
-	Stop                json.RawMessage         `json:"stop,omitempty"`
-	MaxTokens           *int                    `json:"max_tokens,omitempty"`
-	MaxCompletionTokens *int                    `json:"max_completion_tokens,omitempty"`
-	PresencePenalty     *float64                `json:"presence_penalty,omitempty"`
-	FrequencyPenalty    *float64                `json:"frequency_penalty,omitempty"`
-	LogitBias           map[string]float64      `json:"logit_bias,omitempty"`
-	User                string                  `json:"user,omitempty"`
-	Tools               []ChatCompletionTool    `json:"tools,omitempty"`
-	ToolChoice          json.RawMessage         `json:"tool_choice,omitempty"`
-	ParallelToolCalls   *bool                   `json:"parallel_tool_calls,omitempty"`
-	ResponseFormat      *ResponseFormat         `json:"response_format,omitempty"`
-	StreamOptions       *StreamOptions          `json:"stream_options,omitempty"`
-}
+type ChatCompletionRequest = chat.CompletionRequest
 
 // ChatCompletionMessage contains a text message or an assistant tool-call message.
-type ChatCompletionMessage struct {
-	Role       string          `json:"role"`
-	Content    json.RawMessage `json:"content"`
-	Name       string          `json:"name,omitempty"`
-	ToolCallID string          `json:"tool_call_id,omitempty"`
-	ToolCalls  []ToolCall      `json:"tool_calls,omitempty"`
-}
+type ChatCompletionMessage = chat.Message
 
 // ChatCompletionTool describes a supported function tool.
-type ChatCompletionTool struct {
-	Type     string       `json:"type"`
-	Function ToolFunction `json:"function"`
-}
+type ChatCompletionTool = chat.Tool
 
 // ToolFunction contains the public function schema sent with a tool call.
-type ToolFunction struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-	Strict      *bool           `json:"strict,omitempty"`
-}
+type ToolFunction = chat.ToolFunction
 
 // ToolCall contains a function call in an assistant message.
-type ToolCall struct {
-	ID       string           `json:"id"`
-	Type     string           `json:"type"`
-	Function ToolCallFunction `json:"function"`
-}
+type ToolCall = chat.ToolCall
 
 // ToolCallFunction contains the name and JSON arguments for a tool call.
-type ToolCallFunction struct {
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-}
+type ToolCallFunction = chat.ToolCallFunction
 
 // ResponseFormat contains the supported JSON response format settings.
-type ResponseFormat struct {
-	Type       string            `json:"type"`
-	JSONSchema *JSONSchemaFormat `json:"json_schema,omitempty"`
-}
+type ResponseFormat = chat.ResponseFormat
 
 // JSONSchemaFormat describes a constrained JSON schema response format.
-type JSONSchemaFormat struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Schema      json.RawMessage `json:"schema"`
-	Strict      *bool           `json:"strict,omitempty"`
-}
+type JSONSchemaFormat = chat.JSONSchemaFormat
 
 // StreamOptions contains supported streaming options.
-type StreamOptions struct {
-	IncludeUsage bool `json:"include_usage"`
-}
+type StreamOptions = chat.StreamOptions
 
 // ChatCompletions returns a handler that validates requests before dispatch.
 func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.HandlerFunc {
