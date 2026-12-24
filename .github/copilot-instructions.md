@@ -8,7 +8,7 @@
 
 ## 2. Go Language Guardrails
 - **Do Not Touch Dependencies**: Unless explicitly instructed to add a new library, **never modify `go.mod` or `go.sum`**, and do not run `go mod tidy` or `go get -u`.
-- **No Global Formatting**: Only run `gofmt` or `goimports` on the specific blocks of code you modified. Never format the entire repository or untouched files.
+- **Go Formatting**: Use `gofmt` as the canonical formatter. When imports are added or removed, use `goimports` to organize them and verify the result with `gofmt`. Format only Go files changed for the current task; never reformat the entire repository or untouched files. If a required formatter is unavailable, report it.
 - **Protect Exported Signatures**: Unless explicitly requested, do not alter existing exported struct fields, function signatures, or interface definitions.
 - **Targeted Unit Tests Only**: Only add `*_test.go` test cases for newly added or modified logic (prefer Table-Driven Tests). Do not rewrite existing unrelated tests.
 
@@ -49,7 +49,7 @@ Follow these rules when preparing or creating Issues and Pull Requests, regardle
 
 ### 1. Pre-flight Checks and Confirmation
 - Confirm the intended target repository before creating anything. In a fork or when the target is ambiguous, explicitly select the intended repository; for `gh`, use `-R <owner>/<repo>`.
-- Before specifying labels, check that each label exists in the target repository. With `gh`, run `gh label list` for that repository; with another interface, inspect the target repository's labels there.
+- Before specifying labels, check that each label exists in the target repository. With `gh`, run `gh label list` for that repository; with another interface, inspect the target repository's labels there. Omit labels when none are requested.
 - Before executing any create command or equivalent action, show the user a preview of the proposed **title**, **labels** (or none), and complete **body**. Wait for explicit confirmation; do not create the Issue or PR before receiving it.
 - Remove secrets, tokens, database connection strings, and local machine absolute paths from all submitted content. Do not invent affected paths, reproduction details, test results, or acceptance criteria.
 
@@ -59,7 +59,7 @@ Follow these rules when preparing or creating Issues and Pull Requests, regardle
 - If the repository has an applicable Issue template, inspect and follow it.
 
 ### 3. Pull Request Content
-- Follow the PR title format in Section 10.
+- Follow the PR title format in Section 8.
 - Before drafting a PR body, inspect `.github/pull_request_template.md` and `.github/PULL_REQUEST_TEMPLATE/` if present. Use the applicable template and preserve its headings, comments, checklist items, and ordering; replace placeholders with accurate details rather than substituting a generic body.
 - Include concise validation evidence: exact commands and their results, or clearly state which relevant checks were not run and why. Keep the template's existing sections and checklists intact.
 
@@ -75,46 +75,27 @@ Follow these rules when preparing or creating Issues and Pull Requests, regardle
   gh issue create --title "$title" --body-file "$body_file" -R "$repo"
   ```
 - For PRs, use the same temporary-file pattern with `gh pr create --title "$title" --body-file "$body_file"`; use `-R "$repo"` when needed to target the correct repository.
-- Add `--label` only after verifying the requested label exists. Omit the option when no label is requested.
 
+## 7. Commit Contents
 
-## 7. Go formatting
+- Do not commit binaries, whether they are produced by the main build or byproducts of investigations.
 
-- Use `gofmt` as the canonical Go formatter. When a change adds or removes imports, use `goimports` to organize imports; verify the result is `gofmt`-formatted.
-- Run formatters only on Go files modified for the current task. Do not format the whole repository or untouched files.
-- Do not change `go.mod` or `go.sum` just to install or run a formatter. If a required formatter is unavailable, report that instead of changing dependencies.
+## 8. Commit Message and Pull Request Title Format
 
-
-## 8. What to include in commits
-
-Do not commit binaries, whether they are produced by the main build or byproducts of investigations.
-
-## 9. Commit Message Format
-
-Commit messages must be prefixed with the package(s) they modify, followed by a short lowercase description:
+Use `<scope>: <short lowercase description>` for commit messages and PR titles:
 
 ```
-<package(s)>: description
+<scope>: <description>
 ```
+
+For commit messages, `<scope>` is the package or packages being modified. For PR titles, it is the top-level path or paths being modified; use comma-separated paths for multiple areas and avoid listing every affected directory for broad interface changes.
 
 Examples:
-- `docs: add architecture design document for AI gateway`
-- `.github: add Copilot Agent & PR Minimal Diff Guidelines and Pull Request template`
+- `docs: add architecture design document for ai gateway`
+- `.github: add copilot agent and pull request guidelines`
 - `cmd/gateway: add new flag to enable experimental feature`
 
-Use comma-separated package names when multiple areas are affected. Keep the description concise.
+Keep descriptions concise.
 
-## 10. Pull Request Title Format
-
-PR titles follow the same convention as commit messages:
-
-```
-<list of modified paths>: description
-```
-
-Examples:
-- `docs: add architecture design document for AI gateway`
-- `.github: add Copilot Agent & PR Minimal Diff Guidelines and Pull Request template`
-- `cmd/gateway: add new flag to enable experimental feature`
-
-Use the top-level package paths, comma-separated if multiple areas are affected. Only mention the directories with functional changes, interface changes that trickle all over the codebase should not generate an exhaustive list. The description should be a short, lowercase summary of the change.
+## 9. Git Commit Rules
+- When executing `git commit` in the terminal, NEVER add `Co-authored-by` trailers (such as `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`).
