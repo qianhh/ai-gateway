@@ -4,6 +4,7 @@
 - **No Opportunistic Refactoring**: Only modify functions and lines directly related to the current issue or task. Do not rename unrelated variables, reorder functions, split unrequested packages, or alter unrelated comments.
 - **Limit Scope of Changes**: Touch as few files as possible per PR. If modifying more than 3 non-test files, explicitly justify the reason in your plan or PR description.
 - **Preserve Existing Style**: Strictly adhere to the existing naming conventions, error-wrapping patterns (e.g., `fmt.Errorf` vs. `errors.Wrap`), and logging formats in the current file. Do not introduce new styles.
+- **File Naming**: Use simple, descriptive, lowercase filenames. Separate multiple words in a filename with underscores before the extension (for example, `pr_minimal_diff_guard.yml`); avoid spaces, hyphens, and camel/Pascal case. Keep extensions lowercase. This applies to file names, not directory names. Preserve exact filenames required by tools or repository conventions (such as `AGENTS.md`, `.github/copilot-instructions.md`, `.github/pull_request_template.md`, `go.mod`, and `go.sum`) as exceptions. Before renaming any other existing file, update all references and verify that tooling and discovery still work.
 
 ## 2. Go Language Guardrails
 - **Do Not Touch Dependencies**: Unless explicitly instructed to add a new library, **never modify `go.mod` or `go.sum`**, and do not run `go mod tidy` or `go get -u`.
