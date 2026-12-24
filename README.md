@@ -38,3 +38,27 @@ See the architecture documents for specific field constraints, error formats, st
 - [English Architecture](docs/architecture.md)
 
 The documents cover request processing, the OpenAI-compatible contract, SSE proxying, tenant isolation, rate limits and quotas, routing and retries, data boundaries, and edge proxy integration.
+
+## HTTP Runtime
+
+The HTTP transport uses Gin and is organized under `internal/transport/http`.
+
+Run the gateway with:
+
+```bash
+go run ./cmd/gateway
+```
+
+Server settings:
+
+| Environment variable | Default | Description |
+| --- | --- | --- |
+| `GATEWAY_ADDR` | `:8080` | HTTP listen address in `host:port` format |
+| `GATEWAY_SHUTDOWN_TIMEOUT` | `30s` | Maximum duration to drain in-flight requests during shutdown |
+
+Health endpoints:
+
+- `GET /healthz`: liveness check; remains successful while the process is running.
+- `GET /readyz`: readiness check; returns `503` once shutdown starts.
+
+On `SIGINT` or `SIGTERM`, the server stops accepting new connections and drains in-flight requests within `GATEWAY_SHUTDOWN_TIMEOUT`.
