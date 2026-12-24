@@ -26,7 +26,7 @@ func run() error {
 		return err
 	}
 
-	s := httptransport.NewServer(cfg.Addr)
+	s := httptransport.NewServerWithChatCompletionExecutor(cfg.Addr, cfg.MaxRequestBodyBytes, nil)
 	listener, err := net.Listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.Addr, err)

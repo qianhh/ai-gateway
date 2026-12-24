@@ -5,6 +5,7 @@ import (
 	"net"
 	nethttp "net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,6 +40,17 @@ func TestHealthEndpoints(t *testing.T) {
 	s.Engine().ServeHTTP(recorder, req)
 	if recorder.Code != nethttp.StatusServiceUnavailable {
 		t.Errorf("readyz status after shutdown = %d, want %d", recorder.Code, nethttp.StatusServiceUnavailable)
+	}
+}
+
+func TestServerEnforcesConfiguredChatBodyLimit(t *testing.T) {
+	s := NewServerWithChatCompletionExecutor(":0", 8, nil)
+	req := httptest.NewRequest(nethttp.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+	req.Header.Set("Content-Type", "application/json")
+	recorder := httptest.NewRecorder()
+	s.Engine().ServeHTTP(recorder, req)
+	if recorder.Code != nethttp.StatusRequestEntityTooLarge {
+		t.Fatalf("chat completion status = %d, want %d", recorder.Code, nethttp.StatusRequestEntityTooLarge)
 	}
 }
 

@@ -35,7 +35,7 @@ Go AI Gateway replicas
 
 处理顺序：
 
-1. 校验请求体大小、JSON、必需字段及 `model`；生成网关 request ID，不信任客户端传入的租户身份。
+1. 校验请求体大小（`GATEWAY_MAX_REQUEST_BODY_BYTES`，默认 1 MiB）、JSON、必需字段及 `model`；生成网关 request ID，不信任客户端传入的租户身份。
 2. 验证 Bearer API Key，解析 tenant、角色、权限和 key 状态。
 3. 解析租户可见的逻辑模型与策略；拒绝无权限模型，不向其他租户暴露模型目录。
 4. 通过 Redis 原子检查 RPM，再进入实例本地有界准入/优先级队列；排队期间检查 context/deadline，且不提前持有费用预留。
@@ -54,10 +54,10 @@ Go AI Gateway replicas
 
 | 能力 | 首版约定 |
 | --- | --- |
-| 文本 `messages`、`model`、`stream`、常用采样参数 | 支持；逐模型校验范围和默认值 |
+| 文本 `messages`、`model`、`stream`、常用采样参数 | `model` 和 `messages` 必须非空，消息内容仅支持文本，`stream` 缺省为 `false`。校验 `temperature` 在 [0, 2]、`top_p` 在 [0, 1]、`n` 和输出 token 限制为正数、`stop` 为字符串或最多 4 个字符串、penalty 在 [-2, 2]、`logit_bias` 值在 [-100, 100]；调用前还需按模型能力进一步校验。 |
 | `tools` / `tool_choice`（function calling） | 支持；校验 schema，归一化非流式 `tool_calls` 与流式 `delta.tool_calls`，保留 `finish_reason`；网关只转发工具调用，不执行客户端工具 |
 | `response_format` | 支持 `json_object` 与受约束的 `json_schema`，仅对声明支持的 deployment 开放 |
-| 输出 token 限制 | 优先使用 `max_completion_tokens`；对兼容模型显式支持 `max_tokens` 别名并定义冲突处理 |
+| 输出 token 限制 | 优先使用 `max_completion_tokens`；对兼容模型显式支持 `max_tokens` 别名；两者同时出现时拒绝请求 |
 | `stream_options.include_usage` | 支持时在终止帧前发送最终 usage chunk；不保证所有上游都有实测 usage |
 | 图像、音频、视频等多模态字段 | 首版不支持；明确返回参数错误，不静默丢弃或错误转译 |
 
@@ -84,7 +84,24 @@ Go AI Gateway replicas
 }
 ```
 
-使用适当的 400（参数/格式错误）、401（缺少或无效凭证）、403（已认证但无权限）、404（不可见/不存在模型）、429（本租户限流/硬配额）以及 502/503/504（上游或依赖故障/超时）。Provider 返回的 429 不得误报成租户限流；应映射为可区分的上游错误（通常 503），并仅在有明确 `Retry-After` 时透传重试提示。Provider 凭证错误也应映射为网关上游故障，而不是客户端 401。具体 `type`、`code` 和 HTTP 映射形成稳定契约；错误消息不得包含密钥、上游原始敏感正文或其他租户数据。
+使用适当的 400（参数/格式错误）、401（缺少或无效凭证）、403（已认证但无权限）、404（不可见/不存在模型）、413（请求体过大）、429（本租户限流/硬配额）以及 502/503/504（上游或依赖故障/超时）。Provider 返回的 429 不得误报成租户限流；应映射为可区分的上游错误（通常 503），并仅在有明确 `Retry-After` 时透传重试提示。Provider 凭证错误也应映射为网关上游故障，而不是客户端 401。具体 `type`、`code` 和 HTTP 映射形成稳定契约；错误消息不得包含密钥、上游原始敏感正文或其他租户数据。
+
+首版稳定映射如下：
+
+| HTTP 状态码 | `type` | `code` |
+| --- | --- | --- |
+| 400 | `invalid_request_error` | `invalid_json`、`invalid_content_type`、`invalid_parameter`、`missing_required_parameter`、`unsupported_parameter` |
+| 401 | `authentication_error` | `missing_api_key`、`invalid_api_key` |
+| 403 | `permission_error` | `permission_denied` |
+| 404 | `invalid_request_error` | `model_not_found` |
+| 413 | `invalid_request_error` | `request_too_large` |
+| 429 | `rate_limit_error` | `tenant_rpm_exceeded`、`tenant_tpm_exceeded`、`tenant_hard_quota_exceeded` |
+| 500 | `server_error` | `internal_error` |
+| 502 | `server_error` | `upstream_error` |
+| 503 | `server_error` | `upstream_rate_limited`、`upstream_unavailable`、`dependency_unavailable` |
+| 504 | `server_error` | `upstream_timeout` |
+
+响应 message 由网关按错误码选择；不返回不可信的 provider 错误文本。仅在存在有效且明确的重试提示时添加 `Retry-After`。
 
 ## 4. SSE 流式转发
 
