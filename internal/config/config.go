@@ -9,15 +9,21 @@ import (
 )
 
 const (
-	DefaultAddr            = ":8080"
+	// DefaultAddr is the default HTTP listener address.
+	DefaultAddr = ":8080"
+	// DefaultShutdownTimeout is the default graceful shutdown timeout.
 	DefaultShutdownTimeout = 30 * time.Second
 )
 
+// Config contains the gateway's HTTP listener and shutdown settings.
 type Config struct {
-	Addr            string
+	// Addr is a host:port HTTP listener address.
+	Addr string
+	// ShutdownTimeout is the maximum duration for draining in-flight requests.
 	ShutdownTimeout time.Duration
 }
 
+// Load reads gateway settings from environment variables and validates the result.
 func Load() (Config, error) {
 	cfg := Config{
 		Addr:            DefaultAddr,
@@ -41,6 +47,7 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
+// Validate checks that the listener address and shutdown timeout are usable.
 func (c Config) Validate() error {
 	_, port, err := net.SplitHostPort(c.Addr)
 	if err != nil {
