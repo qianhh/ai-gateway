@@ -125,4 +125,5 @@ Examples:
 Keep descriptions concise.
 
 ## 9. Git Commit Rules
-- When executing `git commit` in the terminal, NEVER add `Co-authored-by` trailers (such as `Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>`).
+- When running `git commit`, NEVER append `Co-authored-by` trailers.
+- NEVER use `--no-verify` or `-n` when running `git commit`.
