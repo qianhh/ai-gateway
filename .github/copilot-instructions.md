@@ -40,3 +40,80 @@
 - **Propagate Context**: All database queries must propagate the request context via `db.WithContext(ctx)`. Never use a bare `db` instance without context.
 - **Follow Existing Query Patterns**: Strictly follow the existing query-building conventions in the Repository layer (e.g., `Scopes`, `gorm.ErrRecordNotFound` mapping). Do not mix raw SQL (`db.Raw`) with chained GORM methods in the same file.
 - **Prevent N+1 & Over-Fetching**: Prefer using `Select` to specify required columns on list queries (avoid `SELECT *`), and never execute individual GORM queries inside a loop.
+
+
+## 6. GitHub Issue and Pull Request Guidelines
+
+Follow these rules when preparing or creating Issues and Pull Requests, regardless of whether you use the GitHub CLI, GitHub tools, or another interface.
+
+### 1. Pre-flight Checks and Confirmation
+- Confirm the intended target repository before creating anything. In a fork or when the target is ambiguous, explicitly select the intended repository; for `gh`, use `-R <owner>/<repo>`.
+- Before specifying labels, check that each label exists in the target repository. With `gh`, run `gh label list` for that repository; with another interface, inspect the target repository's labels there.
+- Before executing any create command or equivalent action, show the user a preview of the proposed **title**, **labels** (or none), and complete **body**. Wait for explicit confirmation; do not create the Issue or PR before receiving it.
+- Remove secrets, tokens, database connection strings, and local machine absolute paths from all submitted content. Do not invent affected paths, reproduction details, test results, or acceptance criteria.
+
+### 2. Issue Content
+- Use a concise Conventional Commits-style title (for example, `feat: ...`, `fix: ...`, or `chore: ...`).
+- Write the body in Markdown. Cover **Context / Problem Description**, **Affected Modules / Paths** when known, and **Steps to Reproduce** for bugs or **Acceptance Criteria** for features. Adapt the sections to the issue type without omitting information needed to understand or act on it.
+- If the repository has an applicable Issue template, inspect and follow it.
+
+### 3. Pull Request Content
+- Follow the PR title format in Section 10.
+- Before drafting a PR body, inspect `.github/pull_request_template.md` and `.github/PULL_REQUEST_TEMPLATE/` if present. Use the applicable template and preserve its headings, comments, checklist items, and ordering; replace placeholders with accurate details rather than substituting a generic body.
+- Include concise validation evidence: exact commands and their results, or clearly state which relevant checks were not run and why. Keep the template's existing sections and checklists intact.
+
+### 4. `gh` CLI Rules
+- Never pass a multi-line body directly through `--body`. Write it to a temporary file outside the repository, use `--body-file`, and clean it up even if the command fails. Use a quoted heredoc delimiter so Markdown, quotes, and code blocks are preserved literally. For example:
+  ```bash
+  # Assume title and repo contain the confirmed title and target repository.
+  body_file="$(mktemp "$TMPDIR/ai-gateway-issue.XXXXXX")"
+  trap 'rm -f "$body_file"' EXIT
+  cat > "$body_file" <<'EOF'
+  <Complete Issue body>
+  EOF
+  gh issue create --title "$title" --body-file "$body_file" -R "$repo"
+  ```
+- For PRs, use the same temporary-file pattern with `gh pr create --title "$title" --body-file "$body_file"`; use `-R "$repo"` when needed to target the correct repository.
+- Add `--label` only after verifying the requested label exists. Omit the option when no label is requested.
+
+
+## 7. Go formatting
+
+- Use `gofmt` as the canonical Go formatter. When a change adds or removes imports, use `goimports` to organize imports; verify the result is `gofmt`-formatted.
+- Run formatters only on Go files modified for the current task. Do not format the whole repository or untouched files.
+- Do not change `go.mod` or `go.sum` just to install or run a formatter. If a required formatter is unavailable, report that instead of changing dependencies.
+
+
+## 8. What to include in commits
+
+Do not commit binaries, whether they are produced by the main build or byproducts of investigations.
+
+## 9. Commit Message Format
+
+Commit messages must be prefixed with the package(s) they modify, followed by a short lowercase description:
+
+```
+<package(s)>: description
+```
+
+Examples:
+- `docs: add architecture design document for AI gateway`
+- `.github: add Copilot Agent & PR Minimal Diff Guidelines and Pull Request template`
+- `cmd/gateway: add new flag to enable experimental feature`
+
+Use comma-separated package names when multiple areas are affected. Keep the description concise.
+
+## 10. Pull Request Title Format
+
+PR titles follow the same convention as commit messages:
+
+```
+<list of modified paths>: description
+```
+
+Examples:
+- `docs: add architecture design document for AI gateway`
+- `.github: add Copilot Agent & PR Minimal Diff Guidelines and Pull Request template`
+- `cmd/gateway: add new flag to enable experimental feature`
+
+Use the top-level package paths, comma-separated if multiple areas are affected. Only mention the directories with functional changes, interface changes that trickle all over the codebase should not generate an exhaustive list. The description should be a short, lowercase summary of the change.
