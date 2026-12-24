@@ -1,0 +1,40 @@
+# AI Gateway
+
+AI Gateway is a design project for a multi-tenant Go AI gateway. It aims to provide a unified, OpenAI-compatible model interface and handle upstream provider integration, streaming responses, authentication, traffic governance, routing, and failure management.
+
+> This repository currently contains architecture documentation; it does not yet include a runnable gateway implementation.
+
+## Goals
+
+- Provide an OpenAI-compatible API for text chat and tool-calling use cases.
+- Support tenant-scoped API keys, RBAC, and model access controls.
+- Normalize requests and responses across model providers.
+- Support JSON and Server-Sent Events (SSE) streaming.
+- Improve reliability and cost control with rate limits, quotas, circuit breakers, and retries.
+- Support stateless horizontal scaling, using PostgreSQL for configuration and billing ledgers and Redis for short-lived coordination.
+
+## Initial API Scope
+
+- `POST /v1/chat/completions`
+- `GET /v1/models`
+- Text messages, common sampling parameters, and streaming responses.
+- Normalized tool-calling support; the gateway forwards tool calls but does not execute client tools.
+- Multimodal fields such as images, audio, and video are not supported initially.
+
+See the architecture documents for specific field constraints, error formats, streaming behavior, and disconnect handling.
+
+## Key Capabilities
+
+- **Unified provider integration:** Isolate provider-specific protocols behind adapters.
+- **Tenant isolation:** Scope API keys, RBAC, model permissions, and quotas by tenant.
+- **Traffic governance:** Use Redis for distributed RPM/TPM rate limits and PostgreSQL reservations for hard quotas.
+- **Model routing:** Select deployments based on capabilities, region, health, capacity, and weight.
+- **Failure handling:** Distinguish confirmed failures from uncertain execution states to avoid unsafe retries.
+- **Observability:** Track latency, traffic, rate limits, quotas, disconnects, and upstream retries.
+
+## Architecture Documentation
+
+- [中文架构设计](docs/architecture_zh.md)
+- [English Architecture](docs/architecture.md)
+
+The documents cover request processing, the OpenAI-compatible contract, SSE proxying, tenant isolation, rate limits and quotas, routing and retries, data boundaries, and edge proxy integration.
