@@ -65,7 +65,7 @@ Server settings:
 Endpoints:
 
 - `GET /healthz`: liveness check; remains successful while the process is running.
-- `GET /readyz`: readiness check; returns `503` once shutdown starts.
+- `GET /readyz`: readiness check; returns `503` once shutdown starts or while any explicitly registered dependency is unavailable. Register dependencies with `Server.RegisterDependency(name)` and update them with `Server.SetDependencyReady(name, ready)`; a newly registered dependency starts unavailable.
 - `POST /v1/chat/completions`: validates the documented initial request fields and returns a stable JSON error when validation fails. Requests cannot be completed until a chat completion executor is configured.
 
 On `SIGINT` or `SIGTERM`, the server stops accepting new connections and drains in-flight requests within `GATEWAY_SHUTDOWN_TIMEOUT`.

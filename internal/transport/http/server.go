@@ -2,8 +2,11 @@ package http
 
 import (
 	"context"
+	"fmt"
 	"net"
 	nethttp "net/http"
+	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/gin-gonic/gin"
@@ -14,9 +17,12 @@ import (
 
 // Server owns the HTTP listener, router, and readiness state.
 type Server struct {
-	httpServer *nethttp.Server
-	engine     *gin.Engine
-	ready      atomic.Bool
+	httpServer   *nethttp.Server
+	engine       *gin.Engine
+	ready        atomic.Bool
+	shuttingDown atomic.Bool
+	dependencyMu sync.RWMutex
+	dependencies map[string]bool
 }
 
 // NewServer creates a server that begins in the ready state.
@@ -75,6 +81,7 @@ func (s *Server) Serve(listener net.Listener) error {
 
 // Shutdown stops readiness and gracefully drains in-flight requests.
 func (s *Server) Shutdown(ctx context.Context) error {
+	s.shuttingDown.Store(true)
 	s.ready.Store(false)
 	return s.httpServer.Shutdown(ctx)
 }
@@ -84,7 +91,47 @@ func (s *Server) SetReady(ready bool) {
 	s.ready.Store(ready)
 }
 
+// RegisterDependency adds a dependency that must become ready before the server is ready.
+func (s *Server) RegisterDependency(name string) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("dependency name cannot be empty")
+	}
+
+	s.dependencyMu.Lock()
+	defer s.dependencyMu.Unlock()
+	if _, exists := s.dependencies[name]; exists {
+		return fmt.Errorf("dependency %q is already registered", name)
+	}
+	if s.dependencies == nil {
+		s.dependencies = make(map[string]bool)
+	}
+	s.dependencies[name] = false
+	return nil
+}
+
+// SetDependencyReady updates the readiness of a registered dependency.
+func (s *Server) SetDependencyReady(name string, ready bool) error {
+	s.dependencyMu.Lock()
+	defer s.dependencyMu.Unlock()
+	if _, exists := s.dependencies[name]; !exists {
+		return fmt.Errorf("dependency %q is not registered", name)
+	}
+	s.dependencies[name] = ready
+	return nil
+}
+
 // IsReady reports whether readiness probes should succeed.
 func (s *Server) IsReady() bool {
-	return s.ready.Load()
+	if !s.ready.Load() || s.shuttingDown.Load() {
+		return false
+	}
+
+	s.dependencyMu.RLock()
+	defer s.dependencyMu.RUnlock()
+	for _, ready := range s.dependencies {
+		if !ready {
+			return false
+		}
+	}
+	return true
 }
