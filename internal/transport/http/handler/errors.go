@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/qianhh/ai-gateway/internal/service"
 )
 
 // APIErrorCode identifies a stable gateway error.
@@ -96,7 +98,17 @@ type errorDetails struct {
 func writeAPIError(c *gin.Context, err error) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr == nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		var completionErr *service.CompletionError
+		if errors.As(err, &completionErr) && completionErr != nil {
+			code := ErrorUpstreamFailure
+			switch completionErr.Failure {
+			case service.CompletionFailureUpstreamUnavailable:
+				code = ErrorUpstreamUnavailable
+			case service.CompletionFailureUpstreamTimeout:
+				code = ErrorUpstreamTimeout
+			}
+			apiErr = NewAPIError(code, "", completionErr.RetryAfter)
+		} else if errors.Is(err, context.DeadlineExceeded) {
 			apiErr = NewAPIError(ErrorUpstreamTimeout, "", "")
 		} else {
 			apiErr = NewAPIError(ErrorUpstreamFailure, "", "")
