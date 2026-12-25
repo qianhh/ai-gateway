@@ -45,6 +45,60 @@ func TestHealthEndpoints(t *testing.T) {
 	}
 }
 
+func TestDependencyReadiness(t *testing.T) {
+	s := NewServer(":0")
+	if err := s.RegisterDependency("provider"); err != nil {
+		t.Fatalf("RegisterDependency() error = %v", err)
+	}
+
+	request := func(path string) *httptest.ResponseRecorder {
+		recorder := httptest.NewRecorder()
+		s.Engine().ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, path, nil))
+		return recorder
+	}
+
+	ready := request("/readyz")
+	if ready.Code != nethttp.StatusServiceUnavailable {
+		t.Fatalf("readyz status with unavailable dependency = %d, want %d", ready.Code, nethttp.StatusServiceUnavailable)
+	}
+	if strings.Contains(ready.Body.String(), "provider") {
+		t.Fatalf("readyz response exposed dependency name: %s", ready.Body.String())
+	}
+	if live := request("/healthz"); live.Code != nethttp.StatusOK {
+		t.Fatalf("healthz status with unavailable dependency = %d, want %d", live.Code, nethttp.StatusOK)
+	}
+
+	if err := s.SetDependencyReady("provider", true); err != nil {
+		t.Fatalf("SetDependencyReady(true) error = %v", err)
+	}
+	if ready := request("/readyz"); ready.Code != nethttp.StatusOK {
+		t.Fatalf("readyz status after dependency recovery = %d, want %d", ready.Code, nethttp.StatusOK)
+	}
+
+	if err := s.SetDependencyReady("provider", false); err != nil {
+		t.Fatalf("SetDependencyReady(false) error = %v", err)
+	}
+	if ready := request("/readyz"); ready.Code != nethttp.StatusServiceUnavailable {
+		t.Fatalf("readyz status after dependency failure = %d, want %d", ready.Code, nethttp.StatusServiceUnavailable)
+	}
+}
+
+func TestDependencyReadinessRejectsInvalidRegistrationAndUpdates(t *testing.T) {
+	s := NewServer(":0")
+	if err := s.RegisterDependency(" "); err == nil {
+		t.Fatal("RegisterDependency() accepted an empty name")
+	}
+	if err := s.SetDependencyReady("provider", true); err == nil {
+		t.Fatal("SetDependencyReady() accepted an unregistered dependency")
+	}
+	if err := s.RegisterDependency("provider"); err != nil {
+		t.Fatalf("RegisterDependency() error = %v", err)
+	}
+	if err := s.RegisterDependency("provider"); err == nil {
+		t.Fatal("RegisterDependency() accepted a duplicate name")
+	}
+}
+
 func TestServerEnforcesConfiguredChatBodyLimit(t *testing.T) {
 	s := NewServerWithChatCompletionExecutor(":0", 8, nil)
 	req := httptest.NewRequest(nethttp.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
@@ -157,6 +211,17 @@ func TestShutdownDrainsInFlightRequest(t *testing.T) {
 	s.Engine().ServeHTTP(recorder, req)
 	if recorder.Code != nethttp.StatusServiceUnavailable {
 		t.Errorf("readyz status during shutdown = %d, want %d", recorder.Code, nethttp.StatusServiceUnavailable)
+	}
+	liveness := httptest.NewRecorder()
+	s.Engine().ServeHTTP(liveness, httptest.NewRequest(nethttp.MethodGet, "/healthz", nil))
+	if liveness.Code != nethttp.StatusOK {
+		t.Errorf("healthz status during shutdown = %d, want %d", liveness.Code, nethttp.StatusOK)
+	}
+	s.SetReady(true)
+	recorder = httptest.NewRecorder()
+	s.Engine().ServeHTTP(recorder, httptest.NewRequest(nethttp.MethodGet, "/readyz", nil))
+	if recorder.Code != nethttp.StatusServiceUnavailable {
+		t.Errorf("readyz status after resetting manual readiness during shutdown = %d, want %d", recorder.Code, nethttp.StatusServiceUnavailable)
 	}
 
 	close(release)
