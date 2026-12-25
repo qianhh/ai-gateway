@@ -3,6 +3,27 @@ package chat
 
 import "encoding/json"
 
+// Model is an OpenAI-compatible logical model entry.
+type Model struct {
+	ID      string `json:"id"`
+	Object  string `json:"object"`
+	Created int64  `json:"created"`
+	OwnedBy string `json:"owned_by"`
+}
+
+// ModelList is the OpenAI-compatible model-list response.
+type ModelList struct {
+	Object string  `json:"object"`
+	Data   []Model `json:"data"`
+}
+
+// Principal identifies the tenant and API key resolved by authentication.
+type Principal struct {
+	TenantID    string
+	KeyID       string
+	ModelScopes []string
+}
+
 // CompletionRequest contains normalized chat completion inputs.
 type CompletionRequest struct {
 	RequestID           string             `json:"-"`

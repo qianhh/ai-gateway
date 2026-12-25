@@ -36,8 +36,17 @@ func NewServerWithConfig(cfg config.Config, executors ...handler.ChatCompletionE
 	if len(executors) > 0 {
 		executor = executors[0]
 	}
+	return newServerWithModels(cfg, executor, nil, nil)
+}
+
+// NewServerWithServices creates a server with chat, API-key authentication, and model-list services.
+func NewServerWithServices(cfg config.Config, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *Server {
+	return newServerWithModels(cfg, executor, authenticator, lister)
+}
+
+func newServerWithModels(cfg config.Config, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *Server {
 	s := &Server{}
-	s.engine = newRouter(s, cfg.MaxRequestBodyBytes, executor)
+	s.engine = newRouterWithModels(s, cfg.MaxRequestBodyBytes, executor, authenticator, lister)
 	s.httpServer = &nethttp.Server{
 		Addr:              cfg.Addr,
 		Handler:           s.engine,
