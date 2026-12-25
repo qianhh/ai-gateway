@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/qianhh/ai-gateway/internal/service"
 )
 
 func TestWriteAPIErrorMappings(t *testing.T) {
@@ -106,5 +108,68 @@ func TestWriteAPIErrorHandlesNilAndUnknownErrors(t *testing.T) {
 		if response.Error.Code != string(ErrorUpstreamFailure) {
 			t.Errorf("error code = %q, want %q", response.Error.Code, ErrorUpstreamFailure)
 		}
+	}
+}
+
+func TestWriteAPIErrorMapsCompletionFailures(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	tests := []struct {
+		name       string
+		failure    service.CompletionFailure
+		retryAfter string
+		wantCode   APIErrorCode
+		wantStatus int
+	}{
+		{
+			name:       "upstream failure",
+			failure:    service.CompletionFailureUpstreamFailure,
+			wantCode:   ErrorUpstreamFailure,
+			wantStatus: http.StatusBadGateway,
+		},
+		{
+			name:       "upstream unavailable",
+			failure:    service.CompletionFailureUpstreamUnavailable,
+			retryAfter: "30",
+			wantCode:   ErrorUpstreamUnavailable,
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:       "upstream timeout",
+			failure:    service.CompletionFailureUpstreamTimeout,
+			wantCode:   ErrorUpstreamTimeout,
+			wantStatus: http.StatusGatewayTimeout,
+		},
+		{
+			name:       "unknown completion failure",
+			failure:    "unexpected",
+			wantCode:   ErrorUpstreamFailure,
+			wantStatus: http.StatusBadGateway,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := gin.New()
+			router.GET("/", func(c *gin.Context) {
+				writeAPIError(c, &service.CompletionError{
+					Failure:    tt.failure,
+					RetryAfter: tt.retryAfter,
+				})
+			})
+			recorder := httptest.NewRecorder()
+			router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/", nil))
+			if recorder.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d", recorder.Code, tt.wantStatus)
+			}
+			var response errorResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+				t.Fatalf("decode error response: %v", err)
+			}
+			if response.Error.Code != string(tt.wantCode) {
+				t.Errorf("error code = %q, want %q", response.Error.Code, tt.wantCode)
+			}
+			if got := recorder.Header().Get("Retry-After"); got != tt.retryAfter {
+				t.Errorf("Retry-After = %q, want %q", got, tt.retryAfter)
+			}
+		})
 	}
 }

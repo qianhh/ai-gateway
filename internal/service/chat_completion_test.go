@@ -1,0 +1,232 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/qianhh/ai-gateway/internal/chat"
+	"github.com/qianhh/ai-gateway/internal/provider"
+)
+
+type recordingAdapter struct {
+	provider.Adapter
+	request chat.CompletionRequest
+}
+
+type failingAdapter struct {
+	provider.Adapter
+	err error
+}
+
+func (a *recordingAdapter) Complete(ctx context.Context, request provider.Request) (provider.Response, error) {
+	a.request = request
+	return a.Adapter.Complete(ctx, request)
+}
+
+func (a *failingAdapter) Complete(context.Context, provider.Request) (provider.Response, error) {
+	return provider.Response{}, a.err
+}
+
+func TestChatCompletionServiceCompleteNormalizesResponse(t *testing.T) {
+	fake := provider.NewFakeAdapter(provider.FakeSuccess)
+	fake.CompleteResponse = provider.Response{
+		ID:    "chatcmpl-provider",
+		Model: "",
+		Choices: []provider.Choice{{
+			Index:        0,
+			Message:      provider.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)},
+			FinishReason: stringPointer("stop"),
+		}},
+	}
+	adapter := &recordingAdapter{Adapter: fake}
+	service := NewChatCompletionService(adapter)
+	request := chat.CompletionRequest{
+		RequestID:           "req-1",
+		Model:               "logical-model",
+		Messages:            []chat.Message{{Role: "user", Content: json.RawMessage(`"hello"`)}},
+		Temperature:         floatPointer(0.5),
+		MaxCompletionTokens: intPointer(64),
+	}
+
+	start := time.Now().Unix()
+	result, err := service.Complete(context.Background(), request)
+	if err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+	if !reflect.DeepEqual(adapter.request, request) {
+		t.Fatalf("adapter request = %#v, want %#v", adapter.request, request)
+	}
+
+	var response struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		Created int64  `json:"created"`
+		Model   string `json:"model"`
+		Choices []struct {
+			Index        int          `json:"index"`
+			Message      chat.Message `json:"message"`
+			FinishReason *string      `json:"finish_reason"`
+		} `json:"choices"`
+		Usage map[string]int `json:"usage"`
+	}
+	if err := json.Unmarshal(result, &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.ID != "chatcmpl-provider" || response.Object != "chat.completion" ||
+		response.Model != "logical-model" || response.Created < start || response.Created > time.Now().Unix() {
+		t.Errorf("normalized response header = %#v", response)
+	}
+	if len(response.Choices) != 1 || response.Choices[0].Index != 0 ||
+		response.Choices[0].Message.Role != "assistant" || response.Choices[0].FinishReason == nil ||
+		*response.Choices[0].FinishReason != "stop" {
+		t.Errorf("normalized choices = %#v", response.Choices)
+	}
+	if response.Usage != nil {
+		t.Errorf("usage = %#v, want omitted when unavailable", response.Usage)
+	}
+}
+
+func TestChatCompletionServiceCompletePreservesUsageAndProviderModel(t *testing.T) {
+	fake := provider.NewFakeAdapter(provider.FakeSuccess)
+	fake.CompleteResponse.Model = "normalized-model"
+	fake.CompleteResponse.Created = 123
+	fake.CompleteResponse.Usage = &provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
+	result, err := NewChatCompletionService(fake).Complete(context.Background(), chat.CompletionRequest{Model: "logical-model"})
+	if err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+
+	var response struct {
+		Created int64  `json:"created"`
+		Model   string `json:"model"`
+		Usage   struct {
+			PromptTokens     int `json:"prompt_tokens"`
+			CompletionTokens int `json:"completion_tokens"`
+			TotalTokens      int `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(result, &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.Created != 123 || response.Model != "normalized-model" {
+		t.Errorf("normalized response = %#v", response)
+	}
+	if response.Usage.PromptTokens != 3 || response.Usage.CompletionTokens != 2 || response.Usage.TotalTokens != 5 {
+		t.Errorf("usage = %#v", response.Usage)
+	}
+}
+
+func TestChatCompletionServiceRejectsMalformedProviderResponses(t *testing.T) {
+	tests := []struct {
+		name     string
+		response provider.Response
+	}{
+		{
+			name:     "missing ID",
+			response: provider.Response{Choices: []provider.Choice{{Message: provider.Message{Role: "assistant"}}}},
+		},
+		{
+			name:     "missing choices",
+			response: provider.Response{ID: "chatcmpl-provider"},
+		},
+		{
+			name: "invalid content",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{Message: provider.Message{
+					Role: "assistant", Content: json.RawMessage(`not-json`),
+				}}},
+			},
+		},
+		{
+			name: "invalid message role",
+			response: provider.Response{
+				ID:      "chatcmpl-provider",
+				Choices: []provider.Choice{{Message: provider.Message{Role: "user"}}},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := provider.NewFakeAdapter(provider.FakeSuccess)
+			fake.CompleteResponse = tt.response
+			_, err := NewChatCompletionService(fake).Complete(context.Background(), chat.CompletionRequest{Model: "m"})
+			var completionErr *CompletionError
+			if !errors.As(err, &completionErr) || completionErr.Failure != CompletionFailureUpstreamFailure {
+				t.Fatalf("Complete() error = %T %v, want upstream failure", err, err)
+			}
+		})
+	}
+}
+
+func TestChatCompletionServiceClassifiesProviderErrors(t *testing.T) {
+	tests := []struct {
+		name     string
+		scenario provider.FakeScenario
+		failure  CompletionFailure
+	}{
+		{name: "rejected", scenario: provider.FakeRejected, failure: CompletionFailureUpstreamFailure},
+		{name: "timeout", scenario: provider.FakeTimeout, failure: CompletionFailureUpstreamTimeout},
+		{name: "unavailable before send", scenario: provider.FakeNotSent, failure: CompletionFailureUpstreamUnavailable},
+		{name: "ambiguous", scenario: provider.FakeAmbiguous, failure: CompletionFailureUpstreamFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := NewChatCompletionService(provider.NewFakeAdapter(tt.scenario)).Complete(
+				context.Background(), chat.CompletionRequest{Model: "m"},
+			)
+			var completionErr *CompletionError
+			if !errors.As(err, &completionErr) || completionErr.Failure != tt.failure {
+				t.Fatalf("Complete() error = %T %v, want failure %q", err, err, tt.failure)
+			}
+		})
+	}
+}
+
+func TestChatCompletionServicePreservesRetryAfterWithoutExposingProviderError(t *testing.T) {
+	providerErr := provider.NewProviderError(
+		provider.FailureUnavailable,
+		provider.ExecutionNotSent,
+		errors.New("credential=secret provider body"),
+	)
+	providerErr.RetryAfter = "45"
+	adapter := &failingAdapter{
+		Adapter: provider.NewFakeAdapter(provider.FakeSuccess),
+		err:     providerErr,
+	}
+
+	_, err := NewChatCompletionService(adapter).Complete(
+		context.Background(), chat.CompletionRequest{Model: "m"},
+	)
+	var completionErr *CompletionError
+	if !errors.As(err, &completionErr) {
+		t.Fatalf("Complete() error = %T %v, want CompletionError", err, err)
+	}
+	if completionErr.Failure != CompletionFailureUpstreamUnavailable || completionErr.RetryAfter != "45" {
+		t.Errorf("completion error = %#v", completionErr)
+	}
+	if got := completionErr.Error(); got == "" || strings.Contains(got, "secret") || strings.Contains(got, "provider body") {
+		t.Errorf("completion error text = %q, want safe gateway description", got)
+	}
+}
+
+func TestChatCompletionServicePreservesRequestCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := NewChatCompletionService(provider.NewFakeAdapter(provider.FakeSuccess)).Complete(
+		ctx, chat.CompletionRequest{Model: "m"},
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Complete() error = %v, want context.Canceled", err)
+	}
+}
+
+func stringPointer(value string) *string  { return &value }
+func floatPointer(value float64) *float64 { return &value }
+func intPointer(value int) *int           { return &value }
