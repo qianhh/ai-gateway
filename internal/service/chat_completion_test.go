@@ -150,6 +150,129 @@ func TestChatCompletionServiceRejectsMalformedProviderResponses(t *testing.T) {
 				Choices: []provider.Choice{{Message: provider.Message{Role: "user"}}},
 			},
 		},
+		{
+			name: "negative choice index",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{
+					Index: -1,
+					Message: provider.Message{
+						Role: "assistant", Content: json.RawMessage(`"hello"`),
+					},
+				}},
+			},
+		},
+		{
+			name: "duplicate choice index",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{
+					{Index: 0, Message: provider.Message{Role: "assistant", Content: json.RawMessage(`"one"`)}},
+					{Index: 0, Message: provider.Message{Role: "assistant", Content: json.RawMessage(`"two"`)}},
+				},
+			},
+		},
+		{
+			name: "negative prompt usage",
+			response: provider.Response{
+				ID:      "chatcmpl-provider",
+				Choices: []provider.Choice{{Message: provider.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)}}},
+				Usage:   &provider.Usage{PromptTokens: -1, CompletionTokens: 2, TotalTokens: 1},
+			},
+		},
+		{
+			name: "negative completion usage",
+			response: provider.Response{
+				ID:      "chatcmpl-provider",
+				Choices: []provider.Choice{{Message: provider.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)}}},
+				Usage:   &provider.Usage{PromptTokens: 3, CompletionTokens: -1, TotalTokens: 2},
+			},
+		},
+		{
+			name: "negative total usage",
+			response: provider.Response{
+				ID:      "chatcmpl-provider",
+				Choices: []provider.Choice{{Message: provider.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)}}},
+				Usage:   &provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: -5},
+			},
+		},
+		{
+			name: "inconsistent usage total",
+			response: provider.Response{
+				ID:      "chatcmpl-provider",
+				Choices: []provider.Choice{{Message: provider.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)}}},
+				Usage:   &provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 6},
+			},
+		},
+		{
+			name: "invalid tool call type",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{
+					Message: provider.Message{
+						Role: "assistant",
+						ToolCalls: []provider.ToolCall{{
+							ID: "call-1", Type: "other",
+							Function: provider.ToolCallFunction{Name: "lookup", Arguments: `{"q":"hi"}`},
+						}},
+					},
+				}},
+			},
+		},
+		{
+			name: "invalid tool call id",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{
+					Message: provider.Message{
+						Role: "assistant",
+						ToolCalls: []provider.ToolCall{{
+							ID: " ", Type: "function",
+							Function: provider.ToolCallFunction{Name: "lookup", Arguments: `{"q":"hi"}`},
+						}},
+					},
+				}},
+			},
+		},
+		{
+			name: "invalid tool call name",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{
+					Message: provider.Message{
+						Role: "assistant",
+						ToolCalls: []provider.ToolCall{{
+							ID: "call-1", Type: "function",
+							Function: provider.ToolCallFunction{Name: "lookup q", Arguments: `{"q":"hi"}`},
+						}},
+					},
+				}},
+			},
+		},
+		{
+			name: "invalid tool call arguments",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{
+					Message: provider.Message{
+						Role: "assistant",
+						ToolCalls: []provider.ToolCall{{
+							ID: "call-1", Type: "function",
+							Function: provider.ToolCallFunction{Name: "lookup", Arguments: `not-json`},
+						}},
+					},
+				}},
+			},
+		},
+		{
+			name: "missing assistant content",
+			response: provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{
+					Message: provider.Message{Role: "assistant"},
+				}},
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -159,6 +282,67 @@ func TestChatCompletionServiceRejectsMalformedProviderResponses(t *testing.T) {
 			var completionErr *CompletionError
 			if !errors.As(err, &completionErr) || completionErr.Failure != CompletionFailureUpstreamFailure {
 				t.Fatalf("Complete() error = %T %v, want upstream failure", err, err)
+			}
+		})
+	}
+}
+
+func TestChatCompletionServiceNormalizesToolCallsAndFinishReasons(t *testing.T) {
+	tests := []struct {
+		name         string
+		finishReason *string
+		wantFinish   *string
+	}{
+		{name: "stop", finishReason: stringPointer("stop"), wantFinish: stringPointer("stop")},
+		{name: "length", finishReason: stringPointer("length"), wantFinish: stringPointer("length")},
+		{name: "tool calls", finishReason: stringPointer("tool_calls"), wantFinish: stringPointer("tool_calls")},
+		{name: "content filter", finishReason: stringPointer("content_filter"), wantFinish: stringPointer("content_filter")},
+		{name: "unsupported", finishReason: stringPointer("provider_specific"), wantFinish: nil},
+		{name: "missing", finishReason: nil, wantFinish: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := provider.NewFakeAdapter(provider.FakeSuccess)
+			fake.CompleteResponse = provider.Response{
+				ID: "chatcmpl-provider",
+				Choices: []provider.Choice{{
+					Index: 0,
+					Message: provider.Message{
+						Role: "assistant",
+						ToolCalls: []provider.ToolCall{{
+							ID:   "call-1",
+							Type: "function",
+							Function: provider.ToolCallFunction{
+								Name: "lookup", Arguments: `{"q":"hi"}`,
+							},
+						}},
+					},
+					FinishReason: tt.finishReason,
+				}},
+			}
+
+			result, err := NewChatCompletionService(fake).Complete(context.Background(), chat.CompletionRequest{Model: "m"})
+			if err != nil {
+				t.Fatalf("Complete() error = %v", err)
+			}
+			var response struct {
+				Choices []struct {
+					FinishReason *string `json:"finish_reason"`
+				} `json:"choices"`
+			}
+			if err := json.Unmarshal(result, &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if len(response.Choices) != 1 {
+				t.Fatalf("choice count = %d, want 1", len(response.Choices))
+			}
+			got := response.Choices[0].FinishReason
+			if tt.wantFinish == nil {
+				if got != nil {
+					t.Errorf("finish_reason = %q, want omitted", *got)
+				}
+			} else if got == nil || *got != *tt.wantFinish {
+				t.Errorf("finish_reason = %v, want %q", got, *tt.wantFinish)
 			}
 		})
 	}
