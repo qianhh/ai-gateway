@@ -56,6 +56,11 @@ Server settings:
 | `GATEWAY_ADDR` | `:8080` | HTTP listen address in `host:port` format |
 | `GATEWAY_SHUTDOWN_TIMEOUT` | `30s` | Maximum duration to drain in-flight requests during shutdown |
 | `GATEWAY_MAX_REQUEST_BODY_BYTES` | `1048576` | Maximum accepted request body size in bytes |
+| `GATEWAY_READ_TIMEOUT` | `30s` | Maximum duration for reading the entire request |
+| `GATEWAY_WRITE_TIMEOUT` | `30s` | Maximum duration for writing the response |
+| `GATEWAY_IDLE_TIMEOUT` | `60s` | Maximum duration to wait for the next keep-alive request |
+| `GATEWAY_READ_HEADER_TIMEOUT` | `5s` | Maximum duration for reading request headers |
+| `GATEWAY_MAX_HEADER_BYTES` | `1048576` | Maximum accepted request header size in bytes |
 
 Endpoints:
 

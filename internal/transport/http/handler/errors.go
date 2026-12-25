@@ -136,6 +136,11 @@ func writeAPIError(c *gin.Context, err error) {
 	}})
 }
 
+// WriteInternalError writes the stable internal-server error response.
+func WriteInternalError(c *gin.Context) {
+	writeAPIError(c, NewAPIError(ErrorInternal, "", ""))
+}
+
 func validRetryAfter(value string) (string, bool) {
 	value = strings.TrimSpace(value)
 	if seconds, err := strconv.ParseInt(value, 10, 64); err == nil && seconds >= 0 {
