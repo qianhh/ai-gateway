@@ -21,6 +21,15 @@ func NewRouter(state HealthState) *gin.Engine {
 }
 
 func newRouter(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor) *gin.Engine {
+	return newRouterWithModels(state, maxRequestBodyBytes, executor, nil, nil)
+}
+
+// NewRouterWithModels registers gateway routes with chat, authentication, and model-list services.
+func NewRouterWithModels(state HealthState, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
+	return newRouterWithModels(state, config.DefaultMaxRequestBodyBytes, executor, authenticator, lister)
+}
+
+func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
@@ -29,5 +38,6 @@ func newRouter(state HealthState, maxRequestBodyBytes int64, executor handler.Ch
 	router.GET("/healthz", handler.Liveness)
 	router.GET("/readyz", handler.Readiness(state))
 	router.POST("/v1/chat/completions", handler.ChatCompletions(executor, maxRequestBodyBytes))
+	router.GET("/v1/models", handler.Models(authenticator, lister))
 	return router
 }

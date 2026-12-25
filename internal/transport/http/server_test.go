@@ -11,8 +11,26 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/qianhh/ai-gateway/internal/chat"
 	"github.com/qianhh/ai-gateway/internal/config"
 )
+
+type serverTestAuthenticator struct{}
+
+func (serverTestAuthenticator) Authenticate(context.Context, string) (chat.Principal, error) {
+	return chat.Principal{TenantID: "tenant-a", KeyID: "key-a", ModelScopes: []string{"gpt-a"}}, nil
+}
+
+type serverTestModelLister struct{}
+
+func (serverTestModelLister) List(context.Context, chat.Principal) (chat.ModelList, error) {
+	return chat.ModelList{
+		Object: "list",
+		Data: []chat.Model{{
+			ID: "gpt-a", Object: "model", Created: 1700000000, OwnedBy: "tenant-a",
+		}},
+	}, nil
+}
 
 func TestHealthEndpoints(t *testing.T) {
 	s := NewServer(":0")
@@ -42,6 +60,31 @@ func TestHealthEndpoints(t *testing.T) {
 	s.Engine().ServeHTTP(recorder, req)
 	if recorder.Code != nethttp.StatusServiceUnavailable {
 		t.Errorf("readyz status after shutdown = %d, want %d", recorder.Code, nethttp.StatusServiceUnavailable)
+	}
+}
+
+func TestServerRoutesTenantScopedModelsEndpoint(t *testing.T) {
+	s := NewServerWithServices(config.Config{
+		Addr:                ":0",
+		MaxRequestBodyBytes: config.DefaultMaxRequestBodyBytes,
+		ReadTimeout:         config.DefaultReadTimeout,
+		WriteTimeout:        config.DefaultWriteTimeout,
+		IdleTimeout:         config.DefaultIdleTimeout,
+		ReadHeaderTimeout:   config.DefaultReadHeaderTimeout,
+		MaxHeaderBytes:      config.DefaultMaxHeaderBytes,
+	}, nil, serverTestAuthenticator{}, serverTestModelLister{})
+
+	request := httptest.NewRequest(nethttp.MethodGet, "/v1/models", nil)
+	request.Header.Set("Authorization", "Bearer test-secret")
+	recorder := httptest.NewRecorder()
+	s.Engine().ServeHTTP(recorder, request)
+
+	if recorder.Code != nethttp.StatusOK {
+		t.Fatalf("models status = %d, want %d", recorder.Code, nethttp.StatusOK)
+	}
+	body := recorder.Body.String()
+	if !strings.Contains(body, `"object":"list"`) || !strings.Contains(body, `"id":"gpt-a"`) {
+		t.Fatalf("models body = %s", body)
 	}
 }
 
