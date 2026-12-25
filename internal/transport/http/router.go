@@ -1,6 +1,8 @@
 package http
 
 import (
+	"io"
+
 	"github.com/gin-gonic/gin"
 
 	"github.com/qianhh/ai-gateway/internal/config"
@@ -21,6 +23,9 @@ func NewRouter(state HealthState) *gin.Engine {
 func newRouter(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
+	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
+		handler.WriteInternalError(c)
+	}))
 	router.GET("/healthz", handler.Liveness)
 	router.GET("/readyz", handler.Readiness(state))
 	router.POST("/v1/chat/completions", handler.ChatCompletions(executor, maxRequestBodyBytes))

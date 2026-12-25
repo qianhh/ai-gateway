@@ -9,6 +9,11 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("GATEWAY_ADDR", "")
 	t.Setenv("GATEWAY_SHUTDOWN_TIMEOUT", "")
 	t.Setenv("GATEWAY_MAX_REQUEST_BODY_BYTES", "")
+	t.Setenv("GATEWAY_READ_TIMEOUT", "")
+	t.Setenv("GATEWAY_WRITE_TIMEOUT", "")
+	t.Setenv("GATEWAY_IDLE_TIMEOUT", "")
+	t.Setenv("GATEWAY_READ_HEADER_TIMEOUT", "")
+	t.Setenv("GATEWAY_MAX_HEADER_BYTES", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -23,12 +28,32 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.MaxRequestBodyBytes != DefaultMaxRequestBodyBytes {
 		t.Errorf("MaxRequestBodyBytes = %d, want %d", cfg.MaxRequestBodyBytes, DefaultMaxRequestBodyBytes)
 	}
+	if cfg.ReadTimeout != DefaultReadTimeout {
+		t.Errorf("ReadTimeout = %v, want %v", cfg.ReadTimeout, DefaultReadTimeout)
+	}
+	if cfg.WriteTimeout != DefaultWriteTimeout {
+		t.Errorf("WriteTimeout = %v, want %v", cfg.WriteTimeout, DefaultWriteTimeout)
+	}
+	if cfg.IdleTimeout != DefaultIdleTimeout {
+		t.Errorf("IdleTimeout = %v, want %v", cfg.IdleTimeout, DefaultIdleTimeout)
+	}
+	if cfg.ReadHeaderTimeout != DefaultReadHeaderTimeout {
+		t.Errorf("ReadHeaderTimeout = %v, want %v", cfg.ReadHeaderTimeout, DefaultReadHeaderTimeout)
+	}
+	if cfg.MaxHeaderBytes != DefaultMaxHeaderBytes {
+		t.Errorf("MaxHeaderBytes = %d, want %d", cfg.MaxHeaderBytes, DefaultMaxHeaderBytes)
+	}
 }
 
 func TestLoadCustomValues(t *testing.T) {
 	t.Setenv("GATEWAY_ADDR", "127.0.0.1:9090")
 	t.Setenv("GATEWAY_SHUTDOWN_TIMEOUT", "5s")
 	t.Setenv("GATEWAY_MAX_REQUEST_BODY_BYTES", "2097152")
+	t.Setenv("GATEWAY_READ_TIMEOUT", "11s")
+	t.Setenv("GATEWAY_WRITE_TIMEOUT", "12s")
+	t.Setenv("GATEWAY_IDLE_TIMEOUT", "13s")
+	t.Setenv("GATEWAY_READ_HEADER_TIMEOUT", "3s")
+	t.Setenv("GATEWAY_MAX_HEADER_BYTES", "8192")
 
 	cfg, err := Load()
 	if err != nil {
@@ -43,6 +68,21 @@ func TestLoadCustomValues(t *testing.T) {
 	if cfg.MaxRequestBodyBytes != 2<<20 {
 		t.Errorf("MaxRequestBodyBytes = %d, want %d", cfg.MaxRequestBodyBytes, 2<<20)
 	}
+	if cfg.ReadTimeout != 11*time.Second {
+		t.Errorf("ReadTimeout = %v", cfg.ReadTimeout)
+	}
+	if cfg.WriteTimeout != 12*time.Second {
+		t.Errorf("WriteTimeout = %v", cfg.WriteTimeout)
+	}
+	if cfg.IdleTimeout != 13*time.Second {
+		t.Errorf("IdleTimeout = %v", cfg.IdleTimeout)
+	}
+	if cfg.ReadHeaderTimeout != 3*time.Second {
+		t.Errorf("ReadHeaderTimeout = %v", cfg.ReadHeaderTimeout)
+	}
+	if cfg.MaxHeaderBytes != 8192 {
+		t.Errorf("MaxHeaderBytes = %d", cfg.MaxHeaderBytes)
+	}
 }
 
 func TestValidateRejectsInvalidSettings(t *testing.T) {
@@ -56,6 +96,9 @@ func TestValidateRejectsInvalidSettings(t *testing.T) {
 		{name: "negative timeout", cfg: Config{Addr: ":8080", ShutdownTimeout: -time.Second}},
 		{name: "zero body limit", cfg: Config{Addr: ":8080", ShutdownTimeout: time.Second}},
 		{name: "negative body limit", cfg: Config{Addr: ":8080", ShutdownTimeout: time.Second, MaxRequestBodyBytes: -1}},
+		{name: "zero read timeout", cfg: Config{Addr: ":8080", ShutdownTimeout: time.Second, MaxRequestBodyBytes: 1}},
+		{name: "negative write timeout", cfg: Config{Addr: ":8080", ShutdownTimeout: time.Second, MaxRequestBodyBytes: 1, ReadTimeout: time.Second, WriteTimeout: -time.Second, IdleTimeout: time.Second, ReadHeaderTimeout: time.Second, MaxHeaderBytes: 1}},
+		{name: "zero max header bytes", cfg: Config{Addr: ":8080", ShutdownTimeout: time.Second, MaxRequestBodyBytes: 1, ReadTimeout: time.Second, WriteTimeout: time.Second, IdleTimeout: time.Second, ReadHeaderTimeout: time.Second}},
 	}
 
 	for _, tt := range tests {
@@ -79,6 +122,29 @@ func TestLoadRejectsInvalidMaxRequestBodyBytes(t *testing.T) {
 func TestLoadRejectsInvalidTimeout(t *testing.T) {
 	t.Setenv("GATEWAY_ADDR", "")
 	t.Setenv("GATEWAY_SHUTDOWN_TIMEOUT", "not-a-duration")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() error = nil")
+	}
+}
+
+func TestLoadRejectsInvalidServerTimeouts(t *testing.T) {
+	for _, name := range []string{
+		"GATEWAY_READ_TIMEOUT",
+		"GATEWAY_WRITE_TIMEOUT",
+		"GATEWAY_IDLE_TIMEOUT",
+		"GATEWAY_READ_HEADER_TIMEOUT",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "not-a-duration")
+			if _, err := Load(); err == nil {
+				t.Fatal("Load() error = nil")
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidMaxHeaderBytes(t *testing.T) {
+	t.Setenv("GATEWAY_MAX_HEADER_BYTES", "not-an-integer")
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() error = nil")
 	}

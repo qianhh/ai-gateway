@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+
+	"github.com/qianhh/ai-gateway/internal/config"
 )
 
 func TestHealthEndpoints(t *testing.T) {
@@ -51,6 +53,60 @@ func TestServerEnforcesConfiguredChatBodyLimit(t *testing.T) {
 	s.Engine().ServeHTTP(recorder, req)
 	if recorder.Code != nethttp.StatusRequestEntityTooLarge {
 		t.Fatalf("chat completion status = %d, want %d", recorder.Code, nethttp.StatusRequestEntityTooLarge)
+	}
+}
+
+func TestServerRecoversFromHandlerPanic(t *testing.T) {
+	s := NewServer(":0")
+	s.Engine().GET("/panic-secret", func(c *gin.Context) {
+		panic("provider-secret")
+	})
+
+	req := httptest.NewRequest(nethttp.MethodGet, "/panic-secret", nil)
+	recorder := httptest.NewRecorder()
+	s.Engine().ServeHTTP(recorder, req)
+
+	if recorder.Code != nethttp.StatusInternalServerError {
+		t.Fatalf("panic status = %d, want %d", recorder.Code, nethttp.StatusInternalServerError)
+	}
+	body := recorder.Body.String()
+	if strings.Contains(body, "provider-secret") {
+		t.Fatalf("panic response exposed sensitive panic value: %s", body)
+	}
+	if !strings.Contains(body, `"code":"internal_error"`) {
+		t.Fatalf("panic response = %s, want stable internal_error JSON", body)
+	}
+}
+
+func TestServerAppliesConfiguredHTTPLimits(t *testing.T) {
+	cfg := config.Config{
+		Addr:                ":9090",
+		MaxRequestBodyBytes: 1024,
+		ReadTimeout:         11 * time.Second,
+		WriteTimeout:        12 * time.Second,
+		IdleTimeout:         13 * time.Second,
+		ReadHeaderTimeout:   3 * time.Second,
+		MaxHeaderBytes:      8192,
+	}
+	s := NewServerWithConfig(cfg)
+
+	if s.httpServer.Addr != ":9090" {
+		t.Errorf("Addr = %q, want %q", s.httpServer.Addr, ":9090")
+	}
+	if s.httpServer.ReadTimeout != 11*time.Second {
+		t.Errorf("ReadTimeout = %v", s.httpServer.ReadTimeout)
+	}
+	if s.httpServer.WriteTimeout != 12*time.Second {
+		t.Errorf("WriteTimeout = %v", s.httpServer.WriteTimeout)
+	}
+	if s.httpServer.IdleTimeout != 13*time.Second {
+		t.Errorf("IdleTimeout = %v", s.httpServer.IdleTimeout)
+	}
+	if s.httpServer.ReadHeaderTimeout != 3*time.Second {
+		t.Errorf("ReadHeaderTimeout = %v", s.httpServer.ReadHeaderTimeout)
+	}
+	if s.httpServer.MaxHeaderBytes != 8192 {
+		t.Errorf("MaxHeaderBytes = %d, want 8192", s.httpServer.MaxHeaderBytes)
 	}
 }
 

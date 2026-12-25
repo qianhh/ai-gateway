@@ -5,7 +5,6 @@ import (
 	"net"
 	nethttp "net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -25,17 +24,39 @@ func NewServer(addr string) *Server {
 	return NewServerWithChatCompletionExecutor(addr, config.DefaultMaxRequestBodyBytes, nil)
 }
 
-// NewServerWithChatCompletionExecutor creates a server with a configured request limit and executor.
-func NewServerWithChatCompletionExecutor(addr string, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor) *Server {
+// NewServerWithConfig creates a server using the complete gateway HTTP configuration.
+func NewServerWithConfig(cfg config.Config, executors ...handler.ChatCompletionExecutor) *Server {
+	var executor handler.ChatCompletionExecutor
+	if len(executors) > 0 {
+		executor = executors[0]
+	}
 	s := &Server{}
-	s.engine = newRouter(s, maxRequestBodyBytes, executor)
+	s.engine = newRouter(s, cfg.MaxRequestBodyBytes, executor)
 	s.httpServer = &nethttp.Server{
-		Addr:              addr,
+		Addr:              cfg.Addr,
 		Handler:           s.engine,
-		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       cfg.ReadTimeout,
+		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
+		WriteTimeout:      cfg.WriteTimeout,
+		IdleTimeout:       cfg.IdleTimeout,
+		MaxHeaderBytes:    cfg.MaxHeaderBytes,
 	}
 	s.ready.Store(true)
 	return s
+}
+
+// NewServerWithChatCompletionExecutor creates a server with a configured request limit and executor.
+func NewServerWithChatCompletionExecutor(addr string, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor) *Server {
+	cfg := config.Config{
+		Addr:                addr,
+		ReadTimeout:         config.DefaultReadTimeout,
+		WriteTimeout:        config.DefaultWriteTimeout,
+		IdleTimeout:         config.DefaultIdleTimeout,
+		ReadHeaderTimeout:   config.DefaultReadHeaderTimeout,
+		MaxHeaderBytes:      config.DefaultMaxHeaderBytes,
+		MaxRequestBodyBytes: maxRequestBodyBytes,
+	}
+	return NewServerWithConfig(cfg, executor)
 }
 
 // Engine returns the underlying Gin engine for tests and direct serving.
