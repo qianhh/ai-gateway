@@ -32,6 +32,15 @@ func (a *failingAdapter) Complete(context.Context, provider.Request) (provider.R
 	return provider.Response{}, a.err
 }
 
+type capabilityAdapter struct {
+	provider.Adapter
+	capabilities []provider.Capability
+}
+
+func (a *capabilityAdapter) Capabilities() []provider.Capability {
+	return a.capabilities
+}
+
 func TestChatCompletionServiceCompleteNormalizesResponse(t *testing.T) {
 	fake := provider.NewFakeAdapter(provider.FakeSuccess)
 	fake.CompleteResponse = provider.Response{
@@ -408,6 +417,123 @@ func TestChatCompletionServicePreservesRequestCancellation(t *testing.T) {
 	)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("Complete() error = %v, want context.Canceled", err)
+	}
+}
+
+func TestChatCompletionServiceRejectsUnsupportedToolCapability(t *testing.T) {
+	fake := provider.NewFakeAdapter(provider.FakeSuccess)
+	adapter := &capabilityAdapter{
+		Adapter: fake,
+		capabilities: []provider.Capability{
+			provider.CapabilityText,
+			provider.CapabilityStreaming,
+		},
+	}
+	request := chat.CompletionRequest{
+		Model: "m",
+		Tools: []chat.Tool{{
+			Type: "function",
+			Function: chat.ToolFunction{
+				Name: "lookup",
+			},
+		}},
+	}
+
+	_, err := NewChatCompletionService(adapter).Complete(context.Background(), request)
+	var completionErr *CompletionError
+	if !errors.As(err, &completionErr) || completionErr.Failure != CompletionFailureUnsupported {
+		t.Fatalf("Complete() error = %T %v, want unsupported capability", err, err)
+	}
+}
+
+func TestChatCompletionServiceNormalizesFragmentedStreamingToolCalls(t *testing.T) {
+	firstIndex := 0
+	fake := provider.NewFakeAdapter(provider.FakeSuccess)
+	fake.StreamEvents = []provider.StreamEvent{
+		{
+			Type: provider.StreamEventChunk,
+			Chunk: &provider.StreamChunk{
+				ID: "chatcmpl-tool", Object: "chat.completion.chunk", Model: "m",
+				Choices: []provider.StreamChoice{{
+					Index: 0,
+					Delta: provider.Message{
+						Role: "assistant",
+						ToolCalls: []provider.ToolCall{{
+							Index: &firstIndex,
+							ID:    "call-1",
+							Type:  "function",
+							Function: provider.ToolCallFunction{
+								Name: "lookup", Arguments: `{"q":`,
+							},
+						}},
+					},
+				}},
+			},
+		},
+		{
+			Type: provider.StreamEventChunk,
+			Chunk: &provider.StreamChunk{
+				ID: "chatcmpl-tool", Object: "chat.completion.chunk", Model: "m",
+				Choices: []provider.StreamChoice{{
+					Index: 0,
+					Delta: provider.Message{
+						ToolCalls: []provider.ToolCall{{
+							Index: &firstIndex,
+							Function: provider.ToolCallFunction{
+								Arguments: `"hi"}`,
+							},
+						}},
+					},
+				}},
+			},
+		},
+		{
+			Type: provider.StreamEventChunk,
+			Chunk: &provider.StreamChunk{
+				ID: "chatcmpl-tool", Object: "chat.completion.chunk", Model: "m",
+				Choices: []provider.StreamChoice{{
+					Index:        0,
+					Delta:        provider.Message{Role: "assistant"},
+					FinishReason: stringPointer("tool_calls"),
+				}},
+			},
+		},
+		{Type: provider.StreamEventDone},
+	}
+
+	events, err := NewChatCompletionService(fake).Stream(context.Background(), chat.CompletionRequest{
+		Model:  "m",
+		Stream: true,
+		Tools: []chat.Tool{{
+			Type:     "function",
+			Function: chat.ToolFunction{Name: "lookup"},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+
+	chunkCount := 0
+	done := false
+	for event := range events {
+		if event.Error != nil {
+			t.Fatalf("stream event error = %v", event.Error)
+		}
+		if event.Chunk != nil {
+			chunkCount++
+			if len(event.Chunk.Choices) > 0 && event.Chunk.Choices[0].FinishReason != nil {
+				if *event.Chunk.Choices[0].FinishReason != "tool_calls" {
+					t.Errorf("finish_reason = %q, want tool_calls", *event.Chunk.Choices[0].FinishReason)
+				}
+			}
+		}
+		done = done || event.Done
+	}
+	if chunkCount != 3 {
+		t.Errorf("chunk count = %d, want 3", chunkCount)
+	}
+	if !done {
+		t.Error("stream did not emit done")
 	}
 }
 

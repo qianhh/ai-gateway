@@ -10,19 +10,35 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
 type testChatCompletionExecutor struct {
-	calls    int
-	response json.RawMessage
-	err      error
-	request  ChatCompletionRequest
+	calls        int
+	response     json.RawMessage
+	err          error
+	request      ChatCompletionRequest
+	streamEvents []chat.StreamEvent
 }
 
 func (e *testChatCompletionExecutor) Complete(_ context.Context, request ChatCompletionRequest) (json.RawMessage, error) {
 	e.calls++
 	e.request = request
 	return e.response, e.err
+}
+
+func (e *testChatCompletionExecutor) Stream(ctx context.Context, request ChatCompletionRequest) (<-chan chat.StreamEvent, error) {
+	e.calls++
+	e.request = request
+	if e.err != nil {
+		return nil, e.err
+	}
+	events := make(chan chat.StreamEvent, len(e.streamEvents))
+	for _, event := range e.streamEvents {
+		events <- event
+	}
+	close(events)
+	return events, nil
 }
 
 func TestChatCompletionsRejectsInvalidRequestsBeforeExecution(t *testing.T) {
@@ -161,6 +177,53 @@ func TestChatCompletionsAcceptsDocumentedInitialFields(t *testing.T) {
 	}
 }
 
+func TestChatCompletionsStreamsToolCallDeltas(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	index := 0
+	executor := &testChatCompletionExecutor{
+		streamEvents: []chat.StreamEvent{
+			{Chunk: &chat.StreamChunk{
+				ID: "chatcmpl-tool", Object: "chat.completion.chunk", Model: "m",
+				Choices: []chat.StreamChoice{{
+					Index: 0,
+					Delta: chat.Message{
+						Role: "assistant",
+						ToolCalls: []chat.ToolCall{{
+							Index: &index,
+							ID:    "call-1",
+							Type:  "function",
+							Function: chat.ToolCallFunction{
+								Name: "lookup", Arguments: `{"q":"hi"}`,
+							},
+						}},
+					},
+					FinishReason: stringPointer("tool_calls"),
+				}},
+			}},
+			{Done: true},
+		},
+	}
+	body := `{
+		"model":"m",
+		"messages":[{"role":"user","content":"hi"}],
+		"stream":true,
+		"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}],
+		"tool_choice":"auto"
+	}`
+	recorder := serveChatRequest(executor, 2048, body, "application/json")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if recorder.Header().Get("Content-Type") != "text/event-stream; charset=utf-8" {
+		t.Errorf("Content-Type = %q", recorder.Header().Get("Content-Type"))
+	}
+	if !strings.Contains(recorder.Body.String(), `"tool_calls"`) ||
+		!strings.Contains(recorder.Body.String(), `"arguments":"{\"q\":\"hi\"}"`) ||
+		!strings.Contains(recorder.Body.String(), "data: [DONE]\n\n") {
+		t.Errorf("stream body = %q", recorder.Body.String())
+	}
+}
+
 func TestChatCompletionsDoNotExposeExecutorErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	executor := &testChatCompletionExecutor{err: errors.New("provider credential=secret raw body")}
@@ -214,3 +277,5 @@ func serveChatRequest(executor ChatCompletionExecutor, maxBytes int64, body, con
 	router.ServeHTTP(recorder, request)
 	return recorder
 }
+
+func stringPointer(value string) *string { return &value }
