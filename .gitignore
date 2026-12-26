@@ -49,3 +49,6 @@ Desktop.ini
 # Editors and IDEs
 .idea/
 .vscode/
+
+# Git hooks
+.githooks
