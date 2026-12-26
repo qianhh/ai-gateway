@@ -3,6 +3,8 @@ package provider
 import (
 	"context"
 	"encoding/json"
+
+	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
 // FakeScenario selects a deterministic outcome for FakeAdapter.
@@ -33,7 +35,10 @@ func NewFakeAdapter(scenario FakeScenario) *FakeAdapter {
 			Object:  "chat.completion",
 			Model:   "fake-model",
 			Choices: []Choice{{Index: 0, Message: Message{Role: "assistant", Content: json.RawMessage(`"fake response"`)}}},
-			Usage:   &Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
+			Usage: &Usage{
+				PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2,
+				Source: chat.UsageSourceProviderReported,
+			},
 		},
 	}
 	adapter.StreamEvents = []StreamEvent{{
@@ -43,8 +48,11 @@ func NewFakeAdapter(scenario FakeScenario) *FakeAdapter {
 			Choices: []StreamChoice{{Index: 0, Delta: Message{Role: "assistant", Content: json.RawMessage(`"fake response"`)}}},
 		},
 	}, {
-		Type:  StreamEventUsage,
-		Usage: &Usage{PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2},
+		Type: StreamEventUsage,
+		Usage: &Usage{
+			PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2,
+			Source: chat.UsageSourceProviderReported,
+		},
 	}, {
 		Type: StreamEventDone,
 	}}
