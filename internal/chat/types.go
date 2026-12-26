@@ -73,6 +73,7 @@ type ToolFunction struct {
 
 // ToolCall contains a function call in a message.
 type ToolCall struct {
+	Index    *int             `json:"index,omitempty"`
 	ID       string           `json:"id"`
 	Type     string           `json:"type"`
 	Function ToolCallFunction `json:"function"`
@@ -122,23 +123,32 @@ type Choice struct {
 
 // Usage contains normalized token accounting.
 type Usage struct {
-	PromptTokens     int
-	CompletionTokens int
-	TotalTokens      int
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
 }
 
 // StreamChunk contains a normalized streaming completion chunk.
 type StreamChunk struct {
-	ID      string
-	Object  string
-	Created int64
-	Model   string
-	Choices []StreamChoice
+	ID      string         `json:"id"`
+	Object  string         `json:"object"`
+	Created int64          `json:"created"`
+	Model   string         `json:"model"`
+	Choices []StreamChoice `json:"choices"`
+	Usage   *Usage         `json:"usage,omitempty"`
 }
 
 // StreamChoice contains the normalized delta for one streaming choice.
 type StreamChoice struct {
-	Index        int
-	Delta        Message
-	FinishReason *string
+	Index        int     `json:"index"`
+	Delta        Message `json:"delta"`
+	FinishReason *string `json:"finish_reason"`
+}
+
+// StreamEvent contains one normalized provider-neutral stream event.
+type StreamEvent struct {
+	Chunk *StreamChunk
+	Usage *Usage
+	Done  bool
+	Error error
 }

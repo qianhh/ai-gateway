@@ -1,9 +1,11 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,6 +20,7 @@ const (
 	CompletionFailureUpstreamFailure     CompletionFailure = "upstream_failure"
 	CompletionFailureUpstreamUnavailable CompletionFailure = "upstream_unavailable"
 	CompletionFailureUpstreamTimeout     CompletionFailure = "upstream_timeout"
+	CompletionFailureUnsupported         CompletionFailure = "unsupported_parameter"
 )
 
 // CompletionError contains a safe failure classification for the HTTP transport.
@@ -80,6 +83,9 @@ func (s *ChatCompletionService) Complete(ctx context.Context, request chat.Compl
 		return nil, &CompletionError{Failure: CompletionFailureUpstreamUnavailable}
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.validateRequestCapabilities(request); err != nil {
 		return nil, err
 	}
 
@@ -146,6 +152,186 @@ func (s *ChatCompletionService) Complete(ctx context.Context, request chat.Compl
 		return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure, cause: err}
 	}
 	return result, nil
+}
+
+// Stream executes and normalizes a streaming chat completion.
+func (s *ChatCompletionService) Stream(ctx context.Context, request chat.CompletionRequest) (<-chan chat.StreamEvent, error) {
+	if s.adapter == nil {
+		return nil, &CompletionError{Failure: CompletionFailureUpstreamUnavailable}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.validateRequestCapabilities(request); err != nil {
+		return nil, err
+	}
+
+	events, err := s.adapter.Stream(ctx, request)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, classifyCompletionError(err)
+	}
+
+	normalized := make(chan chat.StreamEvent)
+	go func() {
+		defer close(normalized)
+		argumentParts := make(map[string]string)
+		var lastChunk *chat.StreamChunk
+		for event := range events {
+			if ctx.Err() != nil {
+				return
+			}
+			switch event.Type {
+			case provider.StreamEventChunk:
+				if event.Chunk == nil {
+					normalized <- chat.StreamEvent{Error: &CompletionError{Failure: CompletionFailureUpstreamFailure}}
+					return
+				}
+				chunk, err := normalizeStreamChunk(event.Chunk, request.Model, argumentParts)
+				if err != nil {
+					normalized <- chat.StreamEvent{Error: err}
+					return
+				}
+				lastChunk = chunk
+				normalized <- chat.StreamEvent{Chunk: chunk}
+			case provider.StreamEventUsage:
+				if event.Usage == nil || !validNormalizedUsage(event.Usage) {
+					normalized <- chat.StreamEvent{Error: &CompletionError{Failure: CompletionFailureUpstreamFailure}}
+					return
+				}
+				usage := &chat.Usage{
+					PromptTokens: event.Usage.PromptTokens, CompletionTokens: event.Usage.CompletionTokens, TotalTokens: event.Usage.TotalTokens,
+				}
+				if lastChunk != nil {
+					usageChunk := *lastChunk
+					usageChunk.Choices = []chat.StreamChoice{}
+					usageChunk.Usage = usage
+					normalized <- chat.StreamEvent{Chunk: &usageChunk}
+				} else {
+					normalized <- chat.StreamEvent{Usage: usage}
+				}
+			case provider.StreamEventDone:
+				normalized <- chat.StreamEvent{Done: true}
+				return
+			case provider.StreamEventError:
+				normalized <- chat.StreamEvent{Error: classifyCompletionError(event.Error)}
+				return
+			default:
+				normalized <- chat.StreamEvent{Error: &CompletionError{Failure: CompletionFailureUpstreamFailure}}
+				return
+			}
+		}
+	}()
+	return normalized, nil
+}
+
+func (s *ChatCompletionService) validateRequestCapabilities(request chat.CompletionRequest) error {
+	toolFeaturesRequested := len(request.Tools) > 0 || len(request.ToolChoice) > 0 || request.ParallelToolCalls != nil
+	if toolFeaturesRequested && !s.hasCapability(provider.CapabilityToolCalling) {
+		return &CompletionError{Failure: CompletionFailureUnsupported}
+	}
+	if request.Stream && !s.hasCapability(provider.CapabilityStreaming) {
+		return &CompletionError{Failure: CompletionFailureUnsupported}
+	}
+	return nil
+}
+
+func (s *ChatCompletionService) hasCapability(wanted provider.Capability) bool {
+	if s.adapter == nil {
+		return false
+	}
+	for _, capability := range s.adapter.Capabilities() {
+		if capability == wanted {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizeStreamChunk(chunk *provider.StreamChunk, fallbackModel string, argumentParts map[string]string) (*chat.StreamChunk, error) {
+	if strings.TrimSpace(chunk.ID) == "" || len(chunk.Choices) == 0 {
+		return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+	}
+	model := chunk.Model
+	if strings.TrimSpace(model) == "" {
+		model = fallbackModel
+	}
+	created := chunk.Created
+	if created == 0 {
+		created = time.Now().Unix()
+	}
+
+	indexes := make(map[int]struct{}, len(chunk.Choices))
+	choices := make([]chat.StreamChoice, len(chunk.Choices))
+	for i, choice := range chunk.Choices {
+		if choice.Index < 0 {
+			return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+		}
+		if _, exists := indexes[choice.Index]; exists {
+			return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+		}
+		indexes[choice.Index] = struct{}{}
+		if choice.Delta.Role != "" && choice.Delta.Role != "assistant" {
+			return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+		}
+		if choice.Delta.Content != nil {
+			content := bytes.TrimSpace(choice.Delta.Content)
+			if len(content) > 0 && !bytes.Equal(content, []byte("null")) {
+				var text string
+				if json.Unmarshal(content, &text) != nil {
+					return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+				}
+			}
+		}
+
+		for callIndex, call := range choice.Delta.ToolCalls {
+			if call.Type != "" && call.Type != "function" {
+				return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+			}
+			if call.Index == nil {
+				if len(choice.Delta.ToolCalls) == 1 {
+					index := callIndex
+					call.Index = &index
+				} else {
+					return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+				}
+			}
+			if *call.Index < 0 {
+				return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+			}
+			if call.Function.Name != "" && !validNormalizedFunctionName(call.Function.Name) {
+				return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+			}
+			key := fmt.Sprintf("%d:%d", choice.Index, *call.Index)
+			argumentParts[key] += call.Function.Arguments
+		}
+		finishReason := normalizedFinishReason(choice.FinishReason)
+		if finishReason != nil && *finishReason == "tool_calls" {
+			prefix := fmt.Sprintf("%d:", choice.Index)
+			foundArguments := false
+			for key, arguments := range argumentParts {
+				if strings.HasPrefix(key, prefix) {
+					foundArguments = true
+					if strings.TrimSpace(arguments) == "" || !json.Valid([]byte(arguments)) {
+						return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+					}
+				}
+			}
+			if !foundArguments {
+				return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
+			}
+		}
+		choices[i] = chat.StreamChoice{
+			Index:        choice.Index,
+			Delta:        choice.Delta,
+			FinishReason: finishReason,
+		}
+	}
+	return &chat.StreamChunk{
+		ID: chunk.ID, Object: "chat.completion.chunk", Created: created, Model: model, Choices: choices,
+	}, nil
 }
 
 func validNormalizedChoice(choice provider.Choice) bool {

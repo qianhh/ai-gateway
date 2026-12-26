@@ -106,6 +106,8 @@ func writeAPIError(c *gin.Context, err error) {
 				code = ErrorUpstreamUnavailable
 			case service.CompletionFailureUpstreamTimeout:
 				code = ErrorUpstreamTimeout
+			case service.CompletionFailureUnsupported:
+				code = ErrorUnsupportedParameter
 			}
 			apiErr = NewAPIError(code, "", completionErr.RetryAfter)
 		} else if errors.Is(err, context.DeadlineExceeded) {

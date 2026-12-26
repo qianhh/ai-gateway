@@ -23,6 +23,11 @@ type ChatCompletionExecutor interface {
 	Complete(context.Context, ChatCompletionRequest) (json.RawMessage, error)
 }
 
+// ChatCompletionStreamer executes a normalized streaming chat completion.
+type ChatCompletionStreamer interface {
+	Stream(context.Context, ChatCompletionRequest) (<-chan chat.StreamEvent, error)
+}
+
 // ChatCompletionRequest contains the supported initial chat completion fields.
 type ChatCompletionRequest = chat.CompletionRequest
 
@@ -97,6 +102,12 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.Ha
 			writeAPIError(c, NewAPIError(ErrorUpstreamUnavailable, "", ""))
 			return
 		}
+		if request.Stream {
+			if streamer, ok := executor.(ChatCompletionStreamer); ok {
+				writeStreamingChatCompletion(c, streamer, request)
+				return
+			}
+		}
 
 		response, err := executor.Complete(c.Request.Context(), request)
 		if err != nil {
@@ -112,6 +123,67 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.Ha
 			return
 		}
 		c.Data(http.StatusOK, "application/json; charset=utf-8", response)
+	}
+}
+
+func writeStreamingChatCompletion(c *gin.Context, streamer ChatCompletionStreamer, request ChatCompletionRequest) {
+	events, err := streamer.Stream(c.Request.Context(), request)
+	if err != nil {
+		if c.Request.Context().Err() == nil {
+			writeAPIError(c, err)
+		}
+		return
+	}
+
+	c.Header("Content-Type", "text/event-stream; charset=utf-8")
+	c.Header("Cache-Control", "no-cache, no-transform")
+	c.Header("X-Accel-Buffering", "no")
+	c.Status(http.StatusOK)
+	c.Writer.Flush()
+
+	for event := range events {
+		if c.Request.Context().Err() != nil {
+			return
+		}
+		if event.Error != nil {
+			payload, marshalErr := json.Marshal(map[string]any{
+				"error": map[string]string{
+					"message": "The upstream stream failed.",
+					"type":    "server_error",
+					"code":    "upstream_error",
+				},
+			})
+			if marshalErr == nil {
+				_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
+				c.Writer.Flush()
+			}
+			return
+		}
+		if event.Done {
+			_, _ = io.WriteString(c.Writer, "data: [DONE]\n\n")
+			c.Writer.Flush()
+			return
+		}
+		if event.Chunk != nil {
+			payload, marshalErr := json.Marshal(event.Chunk)
+			if marshalErr != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
+			c.Writer.Flush()
+		} else if event.Usage != nil {
+			payload, marshalErr := json.Marshal(map[string]any{
+				"id":      "",
+				"object":  "chat.completion.chunk",
+				"choices": []chat.StreamChoice{},
+				"usage":   event.Usage,
+			})
+			if marshalErr != nil {
+				return
+			}
+			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
+			c.Writer.Flush()
+		}
 	}
 }
 
