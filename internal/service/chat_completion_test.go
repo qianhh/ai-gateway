@@ -446,6 +446,105 @@ func TestChatCompletionServiceRejectsUnsupportedToolCapability(t *testing.T) {
 	}
 }
 
+func TestChatCompletionServiceChecksResponseFormatCapabilities(t *testing.T) {
+	tests := []struct {
+		name       string
+		format     chat.ResponseFormat
+		capability provider.Capability
+		supported  bool
+	}{
+		{
+			name:       "json object supported",
+			format:     chat.ResponseFormat{Type: "json_object"},
+			capability: provider.CapabilityJSONMode,
+			supported:  true,
+		},
+		{
+			name:       "json object unsupported",
+			format:     chat.ResponseFormat{Type: "json_object"},
+			capability: provider.CapabilityJSONSchema,
+		},
+		{
+			name: "json schema supported",
+			format: chat.ResponseFormat{
+				Type: "json_schema",
+				JSONSchema: &chat.JSONSchemaFormat{
+					Name:   "answer",
+					Schema: json.RawMessage(`{"type":"object"}`),
+				},
+			},
+			capability: provider.CapabilityJSONSchema,
+			supported:  true,
+		},
+		{
+			name: "json schema unsupported",
+			format: chat.ResponseFormat{
+				Type: "json_schema",
+				JSONSchema: &chat.JSONSchemaFormat{
+					Name:   "answer",
+					Schema: json.RawMessage(`{"type":"object"}`),
+				},
+			},
+			capability: provider.CapabilityJSONMode,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := provider.NewFakeAdapter(provider.FakeSuccess)
+			deployment := &capabilityAdapter{
+				Adapter:      fake,
+				capabilities: []provider.Capability{provider.CapabilityText, tt.capability},
+			}
+			adapter := &recordingAdapter{Adapter: deployment}
+			request := chat.CompletionRequest{
+				Model:          "m",
+				ResponseFormat: &tt.format,
+			}
+
+			_, err := NewChatCompletionService(adapter).Complete(context.Background(), request)
+			if tt.supported {
+				if err != nil {
+					t.Fatalf("Complete() error = %v", err)
+				}
+				if !reflect.DeepEqual(adapter.request.ResponseFormat, request.ResponseFormat) {
+					t.Errorf("adapter response format = %#v, want %#v", adapter.request.ResponseFormat, request.ResponseFormat)
+				}
+				return
+			}
+
+			var completionErr *CompletionError
+			if !errors.As(err, &completionErr) || completionErr.Failure != CompletionFailureUnsupported {
+				t.Fatalf("Complete() error = %T %v, want unsupported capability", err, err)
+			}
+			if !reflect.DeepEqual(adapter.request, chat.CompletionRequest{}) {
+				t.Errorf("adapter was invoked with request %#v", adapter.request)
+			}
+		})
+	}
+}
+
+func TestChatCompletionServiceRejectsUnsupportedResponseFormatCapabilityForStreaming(t *testing.T) {
+	adapter := &capabilityAdapter{
+		Adapter: provider.NewFakeAdapter(provider.FakeSuccess),
+		capabilities: []provider.Capability{
+			provider.CapabilityStreaming,
+			provider.CapabilityJSONSchema,
+		},
+	}
+	request := chat.CompletionRequest{
+		Model:          "m",
+		Stream:         true,
+		ResponseFormat: &chat.ResponseFormat{Type: "json_object"},
+	}
+
+	_, err := NewChatCompletionService(adapter).Stream(context.Background(), request)
+	var completionErr *CompletionError
+	if !errors.As(err, &completionErr) || completionErr.Failure != CompletionFailureUnsupported {
+		t.Fatalf("Stream() error = %T %v, want unsupported capability", err, err)
+	}
+}
+
 func TestChatCompletionServiceNormalizesFragmentedStreamingToolCalls(t *testing.T) {
 	firstIndex := 0
 	fake := provider.NewFakeAdapter(provider.FakeSuccess)
