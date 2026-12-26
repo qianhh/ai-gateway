@@ -104,7 +104,14 @@ func TestChatCompletionServiceCompletePreservesUsageAndProviderModel(t *testing.
 	fake := provider.NewFakeAdapter(provider.FakeSuccess)
 	fake.CompleteResponse.Model = "normalized-model"
 	fake.CompleteResponse.Created = 123
-	fake.CompleteResponse.Usage = &provider.Usage{PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5}
+	fake.CompleteResponse.Usage = &provider.Usage{
+		PromptTokens:            3,
+		CompletionTokens:        2,
+		TotalTokens:             5,
+		PromptTokensDetails:     &chat.PromptTokensDetails{CachedTokens: 1},
+		CompletionTokensDetails: &chat.CompletionTokensDetails{ReasoningTokens: 1},
+		Source:                  chat.UsageSourceProviderReported,
+	}
 	result, err := NewChatCompletionService(fake).Complete(context.Background(), chat.CompletionRequest{Model: "logical-model"})
 	if err != nil {
 		t.Fatalf("Complete() error = %v", err)
@@ -114,9 +121,12 @@ func TestChatCompletionServiceCompletePreservesUsageAndProviderModel(t *testing.
 		Created int64  `json:"created"`
 		Model   string `json:"model"`
 		Usage   struct {
-			PromptTokens     int `json:"prompt_tokens"`
-			CompletionTokens int `json:"completion_tokens"`
-			TotalTokens      int `json:"total_tokens"`
+			PromptTokens            int                           `json:"prompt_tokens"`
+			CompletionTokens        int                           `json:"completion_tokens"`
+			TotalTokens             int                           `json:"total_tokens"`
+			PromptTokensDetails     *chat.PromptTokensDetails     `json:"prompt_tokens_details"`
+			CompletionTokensDetails *chat.CompletionTokensDetails `json:"completion_tokens_details"`
+			Source                  chat.UsageSource              `json:"source"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(result, &response); err != nil {
@@ -127,6 +137,97 @@ func TestChatCompletionServiceCompletePreservesUsageAndProviderModel(t *testing.
 	}
 	if response.Usage.PromptTokens != 3 || response.Usage.CompletionTokens != 2 || response.Usage.TotalTokens != 5 {
 		t.Errorf("usage = %#v", response.Usage)
+	}
+	if response.Usage.Source != chat.UsageSourceProviderReported ||
+		response.Usage.PromptTokensDetails == nil ||
+		response.Usage.PromptTokensDetails.CachedTokens != 1 ||
+		response.Usage.CompletionTokensDetails == nil ||
+		response.Usage.CompletionTokensDetails.ReasoningTokens != 1 {
+		t.Errorf("usage metadata = %#v", response.Usage)
+	}
+}
+
+func TestChatCompletionServiceUsageSourceSemantics(t *testing.T) {
+	tests := []struct {
+		name       string
+		usage      *provider.Usage
+		wantError  bool
+		wantSource chat.UsageSource
+	}{
+		{
+			name: "estimated usage",
+			usage: &provider.Usage{
+				PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5,
+				Source:            chat.UsageSourceEstimated,
+				TokenizerIdentity: "cl100k_base", TokenizerVersion: "2024-01",
+			},
+			wantSource: chat.UsageSourceEstimated,
+		},
+		{
+			name:       "missing usage",
+			usage:      &provider.Usage{Source: chat.UsageSourceMissing},
+			wantSource: chat.UsageSourceMissing,
+		},
+		{
+			name: "estimated usage missing tokenizer",
+			usage: &provider.Usage{
+				PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5,
+				Source: chat.UsageSourceEstimated,
+			},
+			wantError: true,
+		},
+		{
+			name: "missing usage with counts",
+			usage: &provider.Usage{
+				PromptTokens: 1, CompletionTokens: 1, TotalTokens: 2,
+				Source: chat.UsageSourceMissing,
+			},
+			wantError: true,
+		},
+		{
+			name: "provider usage with tokenizer attribution",
+			usage: &provider.Usage{
+				PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5,
+				Source:            chat.UsageSourceProviderReported,
+				TokenizerIdentity: "cl100k_base", TokenizerVersion: "2024-01",
+			},
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := provider.NewFakeAdapter(provider.FakeSuccess)
+			fake.CompleteResponse.Usage = tt.usage
+			result, err := NewChatCompletionService(fake).Complete(context.Background(), chat.CompletionRequest{Model: "m"})
+			if tt.wantError {
+				var completionErr *CompletionError
+				if !errors.As(err, &completionErr) || completionErr.Failure != CompletionFailureUpstreamFailure {
+					t.Fatalf("Complete() error = %T %v, want upstream failure", err, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Complete() error = %v", err)
+			}
+			var response struct {
+				Usage struct {
+					Source            chat.UsageSource `json:"source"`
+					TokenizerIdentity string           `json:"tokenizer_identity"`
+					TokenizerVersion  string           `json:"tokenizer_version"`
+				} `json:"usage"`
+			}
+			if err := json.Unmarshal(result, &response); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if response.Usage.Source != tt.wantSource {
+				t.Errorf("usage source = %q, want %q", response.Usage.Source, tt.wantSource)
+			}
+			if tt.name == "estimated usage" &&
+				(response.Usage.TokenizerIdentity != "cl100k_base" || response.Usage.TokenizerVersion != "2024-01") {
+				t.Errorf("estimated tokenizer = %q/%q", response.Usage.TokenizerIdentity, response.Usage.TokenizerVersion)
+			}
+		})
 	}
 }
 
@@ -294,6 +395,54 @@ func TestChatCompletionServiceRejectsMalformedProviderResponses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestChatCompletionServicePreservesEstimatedStreamUsage(t *testing.T) {
+	fake := provider.NewFakeAdapter(provider.FakeSuccess)
+	fake.StreamEvents = []provider.StreamEvent{
+		{
+			Type: provider.StreamEventChunk,
+			Chunk: &provider.StreamChunk{
+				ID: "chatcmpl-stream", Object: "chat.completion.chunk", Model: "m",
+				Choices: []provider.StreamChoice{{
+					Index: 0,
+					Delta: provider.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)},
+				}},
+			},
+		},
+		{
+			Type: provider.StreamEventUsage,
+			Usage: &provider.Usage{
+				PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5,
+				PromptTokensDetails: &chat.PromptTokensDetails{CachedTokens: 1},
+				Source:              chat.UsageSourceEstimated,
+				TokenizerIdentity:   "cl100k_base", TokenizerVersion: "2024-01",
+			},
+		},
+		{Type: provider.StreamEventDone},
+	}
+
+	events, err := NewChatCompletionService(fake).Stream(context.Background(), chat.CompletionRequest{Model: "m", Stream: true})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	for event := range events {
+		if event.Error != nil {
+			t.Fatalf("stream event error = %v", event.Error)
+		}
+		if event.Chunk != nil && event.Chunk.Usage != nil {
+			usage := event.Chunk.Usage
+			if usage.Source != chat.UsageSourceEstimated ||
+				usage.TokenizerIdentity != "cl100k_base" ||
+				usage.TokenizerVersion != "2024-01" ||
+				usage.PromptTokensDetails == nil ||
+				usage.PromptTokensDetails.CachedTokens != 1 {
+				t.Errorf("stream usage = %#v", usage)
+			}
+			return
+		}
+	}
+	t.Fatal("stream did not emit usage")
 }
 
 func TestChatCompletionServiceNormalizesToolCallsAndFinishReasons(t *testing.T) {

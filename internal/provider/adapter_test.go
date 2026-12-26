@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
 func TestFakeAdapterCompleteScenarios(t *testing.T) {
@@ -62,6 +64,20 @@ func TestFakeAdapterCompleteContextCancellation(t *testing.T) {
 	providerErr, ok := IsProviderError(err)
 	if !ok || providerErr.Kind != FailureCanceled {
 		t.Fatalf("Complete() error = %T %v, want canceled ProviderError", err, err)
+	}
+}
+
+func TestFakeAdapterProviderReportedUsage(t *testing.T) {
+	adapter := NewFakeAdapter(FakeSuccess)
+	response, err := adapter.Complete(context.Background(), Request{RequestID: "req-usage"})
+	if err != nil {
+		t.Fatalf("Complete() error = %v", err)
+	}
+	if response.Usage == nil {
+		t.Fatal("Complete() usage = nil, want provider usage")
+	}
+	if response.Usage.Source != chat.UsageSourceProviderReported {
+		t.Errorf("usage source = %q, want %q", response.Usage.Source, chat.UsageSourceProviderReported)
 	}
 }
 

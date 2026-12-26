@@ -123,9 +123,33 @@ type Choice struct {
 
 // Usage contains normalized token accounting.
 type Usage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens            int                      `json:"prompt_tokens"`
+	CompletionTokens        int                      `json:"completion_tokens"`
+	TotalTokens             int                      `json:"total_tokens"`
+	PromptTokensDetails     *PromptTokensDetails     `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
+	Source                  UsageSource              `json:"source,omitempty"`
+	TokenizerIdentity       string                   `json:"tokenizer_identity,omitempty"`
+	TokenizerVersion        string                   `json:"tokenizer_version,omitempty"`
+}
+
+// UsageSource identifies whether token counts came from a provider or estimation.
+type UsageSource string
+
+const (
+	UsageSourceProviderReported UsageSource = "provider_reported"
+	UsageSourceEstimated        UsageSource = "estimated"
+	UsageSourceMissing          UsageSource = "missing"
+)
+
+// PromptTokensDetails contains optional provider-reported prompt token detail.
+type PromptTokensDetails struct {
+	CachedTokens int `json:"cached_tokens,omitempty"`
+}
+
+// CompletionTokensDetails contains optional provider-reported completion token detail.
+type CompletionTokensDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
 }
 
 // StreamChunk contains a normalized streaming completion chunk.

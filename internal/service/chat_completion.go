@@ -72,9 +72,14 @@ type completionChoice struct {
 }
 
 type completionUsage struct {
-	PromptTokens     int `json:"prompt_tokens"`
-	CompletionTokens int `json:"completion_tokens"`
-	TotalTokens      int `json:"total_tokens"`
+	PromptTokens            int                           `json:"prompt_tokens"`
+	CompletionTokens        int                           `json:"completion_tokens"`
+	TotalTokens             int                           `json:"total_tokens"`
+	PromptTokensDetails     *chat.PromptTokensDetails     `json:"prompt_tokens_details,omitempty"`
+	CompletionTokensDetails *chat.CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
+	Source                  chat.UsageSource              `json:"source,omitempty"`
+	TokenizerIdentity       string                        `json:"tokenizer_identity,omitempty"`
+	TokenizerVersion        string                        `json:"tokenizer_version,omitempty"`
 }
 
 // Complete executes and normalizes a non-streaming chat completion.
@@ -141,9 +146,14 @@ func (s *ChatCompletionService) Complete(ctx context.Context, request chat.Compl
 			return nil, &CompletionError{Failure: CompletionFailureUpstreamFailure}
 		}
 		normalized.Usage = &completionUsage{
-			PromptTokens:     response.Usage.PromptTokens,
-			CompletionTokens: response.Usage.CompletionTokens,
-			TotalTokens:      response.Usage.TotalTokens,
+			PromptTokens:            response.Usage.PromptTokens,
+			CompletionTokens:        response.Usage.CompletionTokens,
+			TotalTokens:             response.Usage.TotalTokens,
+			PromptTokensDetails:     response.Usage.PromptTokensDetails,
+			CompletionTokensDetails: response.Usage.CompletionTokensDetails,
+			Source:                  normalizedUsageSource(response.Usage.Source),
+			TokenizerIdentity:       response.Usage.TokenizerIdentity,
+			TokenizerVersion:        response.Usage.TokenizerVersion,
 		}
 	}
 
@@ -203,6 +213,11 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 				}
 				usage := &chat.Usage{
 					PromptTokens: event.Usage.PromptTokens, CompletionTokens: event.Usage.CompletionTokens, TotalTokens: event.Usage.TotalTokens,
+					PromptTokensDetails:     event.Usage.PromptTokensDetails,
+					CompletionTokensDetails: event.Usage.CompletionTokensDetails,
+					Source:                  normalizedUsageSource(event.Usage.Source),
+					TokenizerIdentity:       event.Usage.TokenizerIdentity,
+					TokenizerVersion:        event.Usage.TokenizerVersion,
 				}
 				if lastChunk != nil {
 					usageChunk := *lastChunk
@@ -398,6 +413,9 @@ func validNormalizedFunctionName(name string) bool {
 }
 
 func validNormalizedUsage(usage *provider.Usage) bool {
+	if usage == nil {
+		return false
+	}
 	if usage.PromptTokens < 0 || usage.CompletionTokens < 0 || usage.TotalTokens < 0 {
 		return false
 	}
@@ -405,7 +423,46 @@ func validNormalizedUsage(usage *provider.Usage) bool {
 	if usage.PromptTokens > maxInt-usage.CompletionTokens {
 		return false
 	}
-	return usage.TotalTokens == usage.PromptTokens+usage.CompletionTokens
+	if usage.TotalTokens != usage.PromptTokens+usage.CompletionTokens {
+		return false
+	}
+	if usage.PromptTokensDetails != nil {
+		if usage.PromptTokensDetails.CachedTokens < 0 ||
+			usage.PromptTokensDetails.CachedTokens > usage.PromptTokens {
+			return false
+		}
+	}
+	if usage.CompletionTokensDetails != nil {
+		if usage.CompletionTokensDetails.ReasoningTokens < 0 ||
+			usage.CompletionTokensDetails.ReasoningTokens > usage.CompletionTokens {
+			return false
+		}
+	}
+
+	switch normalizedUsageSource(usage.Source) {
+	case chat.UsageSourceProviderReported:
+		return usage.TokenizerIdentity == "" && usage.TokenizerVersion == ""
+	case chat.UsageSourceEstimated:
+		return strings.TrimSpace(usage.TokenizerIdentity) != "" &&
+			strings.TrimSpace(usage.TokenizerVersion) != ""
+	case chat.UsageSourceMissing:
+		return usage.PromptTokens == 0 &&
+			usage.CompletionTokens == 0 &&
+			usage.TotalTokens == 0 &&
+			usage.PromptTokensDetails == nil &&
+			usage.CompletionTokensDetails == nil &&
+			usage.TokenizerIdentity == "" &&
+			usage.TokenizerVersion == ""
+	default:
+		return false
+	}
+}
+
+func normalizedUsageSource(source chat.UsageSource) chat.UsageSource {
+	if source == "" {
+		return chat.UsageSourceProviderReported
+	}
+	return source
 }
 
 func normalizedFinishReason(reason *string) *string {
