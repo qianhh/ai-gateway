@@ -232,6 +232,20 @@ func (s *ChatCompletionService) validateRequestCapabilities(request chat.Complet
 	if toolFeaturesRequested && !s.hasCapability(provider.CapabilityToolCalling) {
 		return &CompletionError{Failure: CompletionFailureUnsupported}
 	}
+	if request.ResponseFormat != nil {
+		var capability provider.Capability
+		switch request.ResponseFormat.Type {
+		case "json_object":
+			capability = provider.CapabilityJSONMode
+		case "json_schema":
+			capability = provider.CapabilityJSONSchema
+		default:
+			return &CompletionError{Failure: CompletionFailureUnsupported}
+		}
+		if !s.hasCapability(capability) {
+			return &CompletionError{Failure: CompletionFailureUnsupported}
+		}
+	}
 	if request.Stream && !s.hasCapability(provider.CapabilityStreaming) {
 		return &CompletionError{Failure: CompletionFailureUnsupported}
 	}

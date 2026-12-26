@@ -114,6 +114,27 @@ func TestChatCompletionsRejectsInvalidRequestsBeforeExecution(t *testing.T) {
 			wantCode:   ErrorInvalidParameter,
 		},
 		{
+			name:       "unsupported response format",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"text"}}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorUnsupportedParameter,
+		},
+		{
+			name:       "json schema requires an object schema",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_schema","json_schema":{"name":"answer","schema":[]}}}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorInvalidParameter,
+		},
+		{
+			name:       "json object cannot include a schema",
+			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_object","json_schema":{"name":"answer","schema":{"type":"object"}}}}`,
+			maxBytes:   1024,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   ErrorInvalidParameter,
+		},
+		{
 			name:       "trailing JSON value",
 			body:       `{"model":"m","messages":[{"role":"user","content":"hi"}]}{}`,
 			maxBytes:   1024,
@@ -174,6 +195,23 @@ func TestChatCompletionsAcceptsDocumentedInitialFields(t *testing.T) {
 	}
 	if executor.request.Model != "logical-model" || !executor.request.Stream {
 		t.Errorf("executor received request = %#v", executor.request)
+	}
+}
+
+func TestChatCompletionsAcceptsJSONObjectResponseFormat(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executor := &testChatCompletionExecutor{response: json.RawMessage(`{"id":"chatcmpl-test","object":"chat.completion"}`)}
+	body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"response_format":{"type":"json_object"}}`
+	recorder := serveChatRequest(executor, 1024, body, "application/json")
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body = %s", recorder.Code, http.StatusOK, recorder.Body.String())
+	}
+	if executor.calls != 1 {
+		t.Fatalf("executor calls = %d, want 1", executor.calls)
+	}
+	if executor.request.ResponseFormat == nil || executor.request.ResponseFormat.Type != "json_object" {
+		t.Errorf("executor response format = %#v, want json_object", executor.request.ResponseFormat)
 	}
 }
 
