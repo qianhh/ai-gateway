@@ -20,15 +20,18 @@ var (
 )
 
 const (
-	DefaultMaxLineSize  = 64 * 1024
+	// DefaultMaxLineSize is the maximum line size used when no positive limit is provided.
+	DefaultMaxLineSize = 64 * 1024
+	// DefaultMaxEventSize is the maximum event size used when no positive limit is provided.
 	DefaultMaxEventSize = 1024 * 1024
 )
 
 // Event contains one dispatched Server-Sent Events event.
 type Event struct {
-	Type  string
-	Data  []byte
-	ID    string
+	Type string
+	Data []byte
+	ID   string
+	// Retry is nil when the event did not provide a valid retry interval.
 	Retry *time.Duration
 }
 

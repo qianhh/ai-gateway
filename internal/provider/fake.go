@@ -11,19 +11,28 @@ import (
 type FakeScenario string
 
 const (
-	FakeSuccess   FakeScenario = "success"
-	FakeRejected  FakeScenario = "rejected"
-	FakeTimeout   FakeScenario = "timeout"
-	FakeCanceled  FakeScenario = "canceled"
+	// FakeSuccess returns the configured deterministic success result.
+	FakeSuccess FakeScenario = "success"
+	// FakeRejected returns a provider rejection.
+	FakeRejected FakeScenario = "rejected"
+	// FakeTimeout returns an ambiguous timeout failure.
+	FakeTimeout FakeScenario = "timeout"
+	// FakeCanceled returns a canceled request failure.
+	FakeCanceled FakeScenario = "canceled"
+	// FakeAmbiguous returns a failure with unknown execution status.
 	FakeAmbiguous FakeScenario = "ambiguous"
-	FakeNotSent   FakeScenario = "not_sent"
+	// FakeNotSent returns a failure before the request reaches the provider.
+	FakeNotSent FakeScenario = "not_sent"
 )
 
 // FakeAdapter provides deterministic provider behavior for service and handler tests.
 type FakeAdapter struct {
-	Scenario         FakeScenario
+	// Scenario selects the result returned by Complete and Stream.
+	Scenario FakeScenario
+	// CompleteResponse is returned by Complete for the success scenario.
 	CompleteResponse Response
-	StreamEvents     []StreamEvent
+	// StreamEvents are emitted by Stream for the success scenario.
+	StreamEvents []StreamEvent
 }
 
 // NewFakeAdapter creates a fake with a deterministic scenario.

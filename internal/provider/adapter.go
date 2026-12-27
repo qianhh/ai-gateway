@@ -12,12 +12,18 @@ import (
 type Capability string
 
 const (
-	CapabilityText        Capability = "text"
-	CapabilityStreaming   Capability = "streaming"
+	// CapabilityText indicates support for ordinary text completions.
+	CapabilityText Capability = "text"
+	// CapabilityStreaming indicates support for streaming completions.
+	CapabilityStreaming Capability = "streaming"
+	// CapabilityToolCalling indicates support for function tool calls.
 	CapabilityToolCalling Capability = "tool_calling"
-	CapabilityJSONMode    Capability = "json_mode"
-	CapabilityJSONSchema  Capability = "json_schema"
-	CapabilityUsage       Capability = "usage"
+	// CapabilityJSONMode indicates support for JSON object response mode.
+	CapabilityJSONMode Capability = "json_mode"
+	// CapabilityJSONSchema indicates support for constrained JSON schema output.
+	CapabilityJSONSchema Capability = "json_schema"
+	// CapabilityUsage indicates support for provider-reported token usage.
+	CapabilityUsage Capability = "usage"
 )
 
 // Request contains gateway-domain inputs for provider execution.
@@ -55,14 +61,19 @@ type Usage = chat.Usage
 type StreamEventType string
 
 const (
+	// StreamEventChunk carries a normalized completion chunk.
 	StreamEventChunk StreamEventType = "chunk"
+	// StreamEventUsage carries token usage not included in a chunk.
 	StreamEventUsage StreamEventType = "usage"
-	StreamEventDone  StreamEventType = "done"
+	// StreamEventDone marks successful stream completion.
+	StreamEventDone StreamEventType = "done"
+	// StreamEventError carries a classified provider failure.
 	StreamEventError StreamEventType = "error"
 )
 
 // StreamEvent is one normalized provider stream event.
 type StreamEvent struct {
+	// Type selects which payload field is populated.
 	Type  StreamEventType
 	Chunk *StreamChunk
 	Usage *Usage
@@ -79,29 +90,41 @@ type StreamChoice = chat.StreamChoice
 type ExecutionStatus string
 
 const (
-	ExecutionNotSent  ExecutionStatus = "not_sent"
+	// ExecutionNotSent means the request was not sent to the provider.
+	ExecutionNotSent ExecutionStatus = "not_sent"
+	// ExecutionRejected means the provider rejected the request before execution.
 	ExecutionRejected ExecutionStatus = "rejected"
+	// ExecutionExecuted means the provider executed the request.
 	ExecutionExecuted ExecutionStatus = "executed"
-	ExecutionUnknown  ExecutionStatus = "unknown"
+	// ExecutionUnknown means the gateway cannot determine whether execution occurred.
+	ExecutionUnknown ExecutionStatus = "unknown"
 )
 
 // FailureKind identifies the stable provider failure class.
 type FailureKind string
 
 const (
-	FailureNotSent     FailureKind = "not_sent"
-	FailureRejected    FailureKind = "rejected"
-	FailureTimeout     FailureKind = "timeout"
-	FailureCanceled    FailureKind = "canceled"
+	// FailureNotSent indicates that the request did not reach the provider.
+	FailureNotSent FailureKind = "not_sent"
+	// FailureRejected indicates that the provider rejected the request.
+	FailureRejected FailureKind = "rejected"
+	// FailureTimeout indicates that the provider request timed out.
+	FailureTimeout FailureKind = "timeout"
+	// FailureCanceled indicates that the request was canceled.
+	FailureCanceled FailureKind = "canceled"
+	// FailureUnavailable indicates that the provider was unavailable before execution.
 	FailureUnavailable FailureKind = "unavailable"
-	FailureUnknown     FailureKind = "unknown_execution"
-	FailureProvider    FailureKind = "provider_error"
+	// FailureUnknown indicates that execution status is unknown.
+	FailureUnknown FailureKind = "unknown_execution"
+	// FailureProvider indicates a provider failure without a more specific classification.
+	FailureProvider FailureKind = "provider_error"
 )
 
 // ProviderError carries a safe failure classification without provider secrets or raw bodies.
 type ProviderError struct {
-	Kind       FailureKind
-	Execution  ExecutionStatus
+	Kind      FailureKind
+	Execution ExecutionStatus
+	// RetryAfter is a provider-supplied retry delay or HTTP date, when available.
 	RetryAfter string
 	Cause      error
 }
@@ -129,8 +152,11 @@ func NewProviderError(kind FailureKind, execution ExecutionStatus, cause error) 
 
 // Adapter executes normalized requests against a configured provider.
 type Adapter interface {
+	// Capabilities reports the provider features this adapter has verified.
 	Capabilities() []Capability
+	// Complete executes a normalized request and returns a normalized response or classified failure.
 	Complete(ctx context.Context, request Request) (Response, error)
+	// Stream starts a normalized response stream; later failures are sent as stream events.
 	Stream(ctx context.Context, request Request) (<-chan StreamEvent, error)
 }
 

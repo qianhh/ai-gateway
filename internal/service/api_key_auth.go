@@ -12,12 +12,14 @@ import (
 	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
+// ErrInvalidAPIKey indicates that a credential is malformed, unknown, expired, revoked, or invalid.
 var ErrInvalidAPIKey = errors.New("invalid API key")
 
 // APIKeyRecord contains the non-secret metadata needed to authenticate a key.
 type APIKeyRecord struct {
-	ID          string
-	TenantID    string
+	ID       string
+	TenantID string
+	// Verifier is the stored HMAC-SHA-256 digest of the credential secret.
 	Verifier    []byte
 	ModelScopes []string
 	ExpiresAt   time.Time
@@ -26,6 +28,7 @@ type APIKeyRecord struct {
 
 // APIKeyStore looks up an API key record by its public key ID.
 type APIKeyStore interface {
+	// GetByID returns the persisted verifier and authorization metadata for a public key ID.
 	GetByID(context.Context, string) (APIKeyRecord, error)
 }
 

@@ -8,6 +8,7 @@ import (
 
 // ReadinessState provides the current readiness status for a health probe.
 type ReadinessState interface {
+	// IsReady reports whether readiness probes should succeed.
 	IsReady() bool
 }
 

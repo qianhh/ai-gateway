@@ -162,7 +162,7 @@ func Load() (Config, error) {
 	return cfg, nil
 }
 
-// Validate checks that the listener address and shutdown timeout are usable.
+// Validate checks that the listener address and configured timeout and resource limits are usable.
 func (c Config) Validate() error {
 	_, port, err := net.SplitHostPort(c.Addr)
 	if err != nil {

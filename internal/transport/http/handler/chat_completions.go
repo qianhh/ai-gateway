@@ -21,11 +21,13 @@ import (
 
 // ChatCompletionExecutor executes a validated chat completion request.
 type ChatCompletionExecutor interface {
+	// Complete executes a validated request and returns its serialized completion response.
 	Complete(context.Context, ChatCompletionRequest) (json.RawMessage, error)
 }
 
 // ChatCompletionStreamer executes a normalized streaming chat completion.
 type ChatCompletionStreamer interface {
+	// Stream starts a completion and returns normalized events until completion or cancellation.
 	Stream(context.Context, ChatCompletionRequest) (<-chan chat.StreamEvent, error)
 }
 
@@ -34,13 +36,20 @@ type ChatCompletionRequest = chat.CompletionRequest
 
 // StreamLimits bounds the lifecycle and concurrency of streaming chat completions.
 type StreamLimits struct {
+	// UpstreamConnectTimeout bounds setup of the upstream stream.
 	UpstreamConnectTimeout time.Duration
-	FirstByteTimeout       time.Duration
-	IdleTimeout            time.Duration
-	TotalTimeout           time.Duration
-	MaxResponseBytes       int64
-	MaxConcurrentStreams   int
-	HeartbeatInterval      time.Duration
+	// FirstByteTimeout bounds the wait for the first upstream event.
+	FirstByteTimeout time.Duration
+	// IdleTimeout bounds the gap between upstream events.
+	IdleTimeout time.Duration
+	// TotalTimeout bounds the full streaming response lifetime.
+	TotalTimeout time.Duration
+	// MaxResponseBytes bounds the downstream SSE response size.
+	MaxResponseBytes int64
+	// MaxConcurrentStreams bounds active streams; non-positive values disable this limit.
+	MaxConcurrentStreams int
+	// HeartbeatInterval controls keep-alive comments written while awaiting upstream events.
+	HeartbeatInterval time.Duration
 }
 
 type streamLimiter struct {

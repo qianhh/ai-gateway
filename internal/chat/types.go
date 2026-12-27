@@ -19,13 +19,15 @@ type ModelList struct {
 
 // Principal identifies the tenant and API key resolved by authentication.
 type Principal struct {
-	TenantID    string
-	KeyID       string
+	TenantID string
+	KeyID    string
+	// ModelScopes lists the logical model IDs this credential may access.
 	ModelScopes []string
 }
 
 // CompletionRequest contains normalized chat completion inputs.
 type CompletionRequest struct {
+	// RequestID is assigned by the gateway and is not part of the provider request body.
 	RequestID           string             `json:"-"`
 	Model               string             `json:"model"`
 	Messages            []Message          `json:"messages"`
@@ -45,7 +47,8 @@ type CompletionRequest struct {
 	ParallelToolCalls   *bool              `json:"parallel_tool_calls,omitempty"`
 	ResponseFormat      *ResponseFormat    `json:"response_format,omitempty"`
 	StreamOptions       *StreamOptions     `json:"stream_options,omitempty"`
-	IncludeUsage        bool               `json:"-"`
+	// IncludeUsage preserves usage inclusion for adapters receiving normalized requests.
+	IncludeUsage bool `json:"-"`
 }
 
 // Message contains a text message or an assistant tool-call message.
@@ -128,9 +131,11 @@ type Usage struct {
 	TotalTokens             int                      `json:"total_tokens"`
 	PromptTokensDetails     *PromptTokensDetails     `json:"prompt_tokens_details,omitempty"`
 	CompletionTokensDetails *CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
-	Source                  UsageSource              `json:"source,omitempty"`
-	TokenizerIdentity       string                   `json:"tokenizer_identity,omitempty"`
-	TokenizerVersion        string                   `json:"tokenizer_version,omitempty"`
+	// Source identifies whether counts were reported by a provider, estimated, or unavailable.
+	Source UsageSource `json:"source,omitempty"`
+	// TokenizerIdentity and TokenizerVersion identify the estimator when Source is estimated.
+	TokenizerIdentity string `json:"tokenizer_identity,omitempty"`
+	TokenizerVersion  string `json:"tokenizer_version,omitempty"`
 }
 
 // UsageSource identifies whether token counts came from a provider or estimation.
@@ -169,10 +174,14 @@ type StreamChoice struct {
 	FinishReason *string `json:"finish_reason"`
 }
 
-// StreamEvent contains one normalized provider-neutral stream event.
+// StreamEvent carries one normalized chunk, usage update, completion signal, or terminal error.
 type StreamEvent struct {
+	// Chunk contains a normalized output chunk when the event carries model output.
 	Chunk *StreamChunk
+	// Usage contains usage details when the event is usage-only.
 	Usage *Usage
-	Done  bool
+	// Done marks normal completion of the stream.
+	Done bool
+	// Error contains a terminal stream failure.
 	Error error
 }

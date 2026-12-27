@@ -17,15 +17,20 @@ import (
 type CompletionFailure string
 
 const (
-	CompletionFailureUpstreamFailure     CompletionFailure = "upstream_failure"
+	// CompletionFailureUpstreamFailure indicates an invalid or failed provider response.
+	CompletionFailureUpstreamFailure CompletionFailure = "upstream_failure"
+	// CompletionFailureUpstreamUnavailable indicates that the provider could not accept work.
 	CompletionFailureUpstreamUnavailable CompletionFailure = "upstream_unavailable"
-	CompletionFailureUpstreamTimeout     CompletionFailure = "upstream_timeout"
-	CompletionFailureUnsupported         CompletionFailure = "unsupported_parameter"
+	// CompletionFailureUpstreamTimeout indicates that the provider did not respond in time.
+	CompletionFailureUpstreamTimeout CompletionFailure = "upstream_timeout"
+	// CompletionFailureUnsupported indicates that the provider lacks a requested capability.
+	CompletionFailureUnsupported CompletionFailure = "unsupported_parameter"
 )
 
 // CompletionError contains a safe failure classification for the HTTP transport.
 type CompletionError struct {
-	Failure    CompletionFailure
+	Failure CompletionFailure
+	// RetryAfter is forwarded only when the provider supplies a valid retry hint.
 	RetryAfter string
 	cause      error
 }
@@ -164,7 +169,7 @@ func (s *ChatCompletionService) Complete(ctx context.Context, request chat.Compl
 	return result, nil
 }
 
-// Stream executes and normalizes a streaming chat completion.
+// Stream executes a completion and returns normalized events until completion or cancellation.
 func (s *ChatCompletionService) Stream(ctx context.Context, request chat.CompletionRequest) (<-chan chat.StreamEvent, error) {
 	if s.adapter == nil {
 		return nil, &CompletionError{Failure: CompletionFailureUpstreamUnavailable}
