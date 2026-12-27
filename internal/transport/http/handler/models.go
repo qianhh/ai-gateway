@@ -24,13 +24,9 @@ type ModelLister interface {
 // Models returns a handler for the tenant-scoped OpenAI-compatible model list.
 func Models(authenticator APIKeyAuthenticator, lister ModelLister) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if authenticator == nil {
-			writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
-			return
-		}
-		principal, err := AuthenticateBearer(c, authenticator)
-		if err != nil {
-			writeAPIError(c, err)
+		principal, authErr := AuthenticateBearer(c, authenticator)
+		if authErr != nil {
+			writeAPIError(c, authErr)
 			return
 		}
 		if strings.TrimSpace(principal.TenantID) == "" || strings.TrimSpace(principal.KeyID) == "" {
@@ -63,6 +59,9 @@ func AuthenticateBearer(c *gin.Context, authenticator APIKeyAuthenticator) (chat
 	parts := strings.Fields(authorization)
 	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
 		return chat.Principal{}, NewAPIError(ErrorMissingAPIKey, "", "")
+	}
+	if authenticator == nil {
+		return chat.Principal{}, NewAPIError(ErrorDependencyUnavailable, "", "")
 	}
 	principal, err := authenticator.Authenticate(c.Request.Context(), parts[1])
 	if err != nil {
