@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/qianhh/ai-gateway/internal/chat"
@@ -262,6 +263,90 @@ func TestChatCompletionsStreamsToolCallDeltas(t *testing.T) {
 		!strings.Contains(recorder.Body.String(), `"arguments":"{\"q\":\"hi\"}"`) ||
 		!strings.Contains(recorder.Body.String(), "data: [DONE]\n\n") {
 		t.Errorf("stream body = %q", recorder.Body.String())
+	}
+}
+
+type delayedHeartbeatExecutor struct {
+	delay       time.Duration
+	deadline    time.Time
+	hasDeadline bool
+}
+
+func (e *delayedHeartbeatExecutor) Complete(context.Context, ChatCompletionRequest) (json.RawMessage, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (e *delayedHeartbeatExecutor) Stream(ctx context.Context, _ ChatCompletionRequest) (<-chan chat.StreamEvent, error) {
+	e.deadline, e.hasDeadline = ctx.Deadline()
+	events := make(chan chat.StreamEvent)
+	go func() {
+		defer close(events)
+		time.Sleep(e.delay)
+		events <- chat.StreamEvent{Chunk: &chat.StreamChunk{
+			ID: "chatcmpl-heartbeat", Object: "chat.completion.chunk", Model: "m",
+			Choices: []chat.StreamChoice{{Index: 0, Delta: chat.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)}}},
+		}}
+	}()
+	return events, nil
+}
+
+func TestStreamingChatCompletionWritesHeartbeatBeforeDelayedFrame(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executor := &delayedHeartbeatExecutor{delay: 35 * time.Millisecond}
+	requestDeadline := time.Now().Add(time.Minute).Round(0)
+	ctx, cancel := context.WithDeadline(context.Background(), requestDeadline)
+	defer cancel()
+	request := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = request
+
+	writeStreamingChatCompletionWithHeartbeat(c, executor, ChatCompletionRequest{}, 10*time.Millisecond)
+
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusOK)
+	}
+	if got := recorder.Header().Get("Content-Type"); got != "text/event-stream; charset=utf-8" {
+		t.Errorf("Content-Type = %q", got)
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-cache, no-transform" {
+		t.Errorf("Cache-Control = %q", got)
+	}
+	if got := recorder.Header().Get("X-Accel-Buffering"); got != "no" {
+		t.Errorf("X-Accel-Buffering = %q", got)
+	}
+	body := recorder.Body.String()
+	heartbeatIndex := strings.Index(body, ": keep-alive\n\n")
+	frameIndex := strings.Index(body, "data:")
+	if heartbeatIndex < 0 {
+		t.Fatalf("heartbeat missing from stream: %q", body)
+	}
+	if frameIndex < 0 {
+		t.Fatalf("data frame missing from stream: %q", body)
+	}
+	if heartbeatIndex > frameIndex {
+		t.Errorf("heartbeat = %d, data frame = %d; want heartbeat before data", heartbeatIndex, frameIndex)
+	}
+	if !executor.hasDeadline || !executor.deadline.Equal(requestDeadline) {
+		t.Errorf("upstream deadline = %v, want original %v", executor.deadline, requestDeadline)
+	}
+}
+
+func TestSSEWriterDataFrameFlushes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+
+	writer := newSSEWriter(c.Writer)
+	if err := writer.WriteData([]byte(`{"id":"chatcmpl-test"}`)); err != nil {
+		t.Fatalf("WriteData() error = %v", err)
+	}
+
+	if got := recorder.Body.String(); got != "data: {\"id\":\"chatcmpl-test\"}\n\n" {
+		t.Errorf("body = %q", got)
+	}
+	if !recorder.Flushed {
+		t.Error("WriteData() did not flush the response")
 	}
 }
 
