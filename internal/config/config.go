@@ -25,6 +25,18 @@ const (
 	DefaultReadHeaderTimeout = 5 * time.Second
 	// DefaultMaxHeaderBytes is the default maximum size of HTTP request headers.
 	DefaultMaxHeaderBytes = 1 << 20
+	// DefaultUpstreamConnectTimeout is the default maximum duration for starting an upstream stream.
+	DefaultUpstreamConnectTimeout = 10 * time.Second
+	// DefaultStreamFirstByteTimeout is the default maximum duration to receive the first upstream stream event.
+	DefaultStreamFirstByteTimeout = 30 * time.Second
+	// DefaultStreamIdleTimeout is the default maximum duration between upstream stream events.
+	DefaultStreamIdleTimeout = 30 * time.Second
+	// DefaultStreamTotalTimeout is the default maximum duration of one streaming response.
+	DefaultStreamTotalTimeout = 5 * time.Minute
+	// DefaultMaxStreamResponseBytes is the default maximum downstream SSE response size.
+	DefaultMaxStreamResponseBytes int64 = 16 << 20
+	// DefaultMaxConcurrentStreams is the default maximum number of concurrent streaming responses.
+	DefaultMaxConcurrentStreams = 128
 )
 
 // Config contains the gateway's HTTP listener and shutdown settings.
@@ -45,19 +57,37 @@ type Config struct {
 	ReadHeaderTimeout time.Duration
 	// MaxHeaderBytes is the maximum size of HTTP request headers.
 	MaxHeaderBytes int
+	// UpstreamConnectTimeout is the maximum duration for starting an upstream stream.
+	UpstreamConnectTimeout time.Duration
+	// StreamFirstByteTimeout is the maximum duration to receive the first upstream stream event.
+	StreamFirstByteTimeout time.Duration
+	// StreamIdleTimeout is the maximum duration between upstream stream events.
+	StreamIdleTimeout time.Duration
+	// StreamTotalTimeout is the maximum duration of one streaming response.
+	StreamTotalTimeout time.Duration
+	// MaxStreamResponseBytes is the maximum downstream SSE response size.
+	MaxStreamResponseBytes int64
+	// MaxConcurrentStreams is the maximum number of concurrent streaming responses.
+	MaxConcurrentStreams int
 }
 
 // Load reads gateway settings from environment variables and validates the result.
 func Load() (Config, error) {
 	cfg := Config{
-		Addr:                DefaultAddr,
-		ShutdownTimeout:     DefaultShutdownTimeout,
-		MaxRequestBodyBytes: DefaultMaxRequestBodyBytes,
-		ReadTimeout:         DefaultReadTimeout,
-		WriteTimeout:        DefaultWriteTimeout,
-		IdleTimeout:         DefaultIdleTimeout,
-		ReadHeaderTimeout:   DefaultReadHeaderTimeout,
-		MaxHeaderBytes:      DefaultMaxHeaderBytes,
+		Addr:                   DefaultAddr,
+		ShutdownTimeout:        DefaultShutdownTimeout,
+		MaxRequestBodyBytes:    DefaultMaxRequestBodyBytes,
+		ReadTimeout:            DefaultReadTimeout,
+		WriteTimeout:           DefaultWriteTimeout,
+		IdleTimeout:            DefaultIdleTimeout,
+		ReadHeaderTimeout:      DefaultReadHeaderTimeout,
+		MaxHeaderBytes:         DefaultMaxHeaderBytes,
+		UpstreamConnectTimeout: DefaultUpstreamConnectTimeout,
+		StreamFirstByteTimeout: DefaultStreamFirstByteTimeout,
+		StreamIdleTimeout:      DefaultStreamIdleTimeout,
+		StreamTotalTimeout:     DefaultStreamTotalTimeout,
+		MaxStreamResponseBytes: DefaultMaxStreamResponseBytes,
+		MaxConcurrentStreams:   DefaultMaxConcurrentStreams,
 	}
 
 	if value := os.Getenv("GATEWAY_ADDR"); value != "" {
@@ -78,15 +108,22 @@ func Load() (Config, error) {
 		cfg.MaxRequestBodyBytes = maxBytes
 	}
 	for name, target := range map[string]*time.Duration{
-		"GATEWAY_READ_TIMEOUT":        &cfg.ReadTimeout,
-		"GATEWAY_WRITE_TIMEOUT":       &cfg.WriteTimeout,
-		"GATEWAY_IDLE_TIMEOUT":        &cfg.IdleTimeout,
-		"GATEWAY_READ_HEADER_TIMEOUT": &cfg.ReadHeaderTimeout,
+		"GATEWAY_READ_TIMEOUT":              &cfg.ReadTimeout,
+		"GATEWAY_WRITE_TIMEOUT":             &cfg.WriteTimeout,
+		"GATEWAY_IDLE_TIMEOUT":              &cfg.IdleTimeout,
+		"GATEWAY_READ_HEADER_TIMEOUT":       &cfg.ReadHeaderTimeout,
+		"GATEWAY_UPSTREAM_CONNECT_TIMEOUT":  &cfg.UpstreamConnectTimeout,
+		"GATEWAY_STREAM_FIRST_BYTE_TIMEOUT": &cfg.StreamFirstByteTimeout,
+		"GATEWAY_STREAM_IDLE_TIMEOUT":       &cfg.StreamIdleTimeout,
+		"GATEWAY_STREAM_TOTAL_TIMEOUT":      &cfg.StreamTotalTimeout,
 	} {
 		if value := os.Getenv(name); value != "" {
 			timeout, err := time.ParseDuration(value)
 			if err != nil {
 				return Config{}, fmt.Errorf("%s must be a duration: %w", name, err)
+			}
+			if timeout <= 0 {
+				return Config{}, fmt.Errorf("%s must be greater than zero", name)
 			}
 			*target = timeout
 		}
@@ -97,6 +134,26 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("GATEWAY_MAX_HEADER_BYTES must be a positive integer: %w", err)
 		}
 		cfg.MaxHeaderBytes = maxBytes
+	}
+	if value := os.Getenv("GATEWAY_MAX_STREAM_RESPONSE_BYTES"); value != "" {
+		maxBytes, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return Config{}, fmt.Errorf("GATEWAY_MAX_STREAM_RESPONSE_BYTES must be a positive integer: %w", err)
+		}
+		if maxBytes <= 0 {
+			return Config{}, fmt.Errorf("GATEWAY_MAX_STREAM_RESPONSE_BYTES must be a positive integer")
+		}
+		cfg.MaxStreamResponseBytes = maxBytes
+	}
+	if value := os.Getenv("GATEWAY_MAX_CONCURRENT_STREAMS"); value != "" {
+		maxStreams, err := strconv.Atoi(value)
+		if err != nil {
+			return Config{}, fmt.Errorf("GATEWAY_MAX_CONCURRENT_STREAMS must be a positive integer: %w", err)
+		}
+		if maxStreams <= 0 {
+			return Config{}, fmt.Errorf("GATEWAY_MAX_CONCURRENT_STREAMS must be a positive integer")
+		}
+		cfg.MaxConcurrentStreams = maxStreams
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -135,6 +192,24 @@ func (c Config) Validate() error {
 	}
 	if c.MaxHeaderBytes <= 0 {
 		return fmt.Errorf("GATEWAY_MAX_HEADER_BYTES must be greater than zero")
+	}
+	if c.UpstreamConnectTimeout < 0 {
+		return fmt.Errorf("GATEWAY_UPSTREAM_CONNECT_TIMEOUT must be greater than zero")
+	}
+	if c.StreamFirstByteTimeout < 0 {
+		return fmt.Errorf("GATEWAY_STREAM_FIRST_BYTE_TIMEOUT must be greater than zero")
+	}
+	if c.StreamIdleTimeout < 0 {
+		return fmt.Errorf("GATEWAY_STREAM_IDLE_TIMEOUT must be greater than zero")
+	}
+	if c.StreamTotalTimeout < 0 {
+		return fmt.Errorf("GATEWAY_STREAM_TOTAL_TIMEOUT must be greater than zero")
+	}
+	if c.MaxStreamResponseBytes < 0 {
+		return fmt.Errorf("GATEWAY_MAX_STREAM_RESPONSE_BYTES must be greater than zero")
+	}
+	if c.MaxConcurrentStreams < 0 {
+		return fmt.Errorf("GATEWAY_MAX_CONCURRENT_STREAMS must be greater than zero")
 	}
 	return nil
 }

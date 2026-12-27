@@ -14,6 +14,12 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("GATEWAY_IDLE_TIMEOUT", "")
 	t.Setenv("GATEWAY_READ_HEADER_TIMEOUT", "")
 	t.Setenv("GATEWAY_MAX_HEADER_BYTES", "")
+	t.Setenv("GATEWAY_UPSTREAM_CONNECT_TIMEOUT", "")
+	t.Setenv("GATEWAY_STREAM_FIRST_BYTE_TIMEOUT", "")
+	t.Setenv("GATEWAY_STREAM_IDLE_TIMEOUT", "")
+	t.Setenv("GATEWAY_STREAM_TOTAL_TIMEOUT", "")
+	t.Setenv("GATEWAY_MAX_STREAM_RESPONSE_BYTES", "")
+	t.Setenv("GATEWAY_MAX_CONCURRENT_STREAMS", "")
 
 	cfg, err := Load()
 	if err != nil {
@@ -43,6 +49,24 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.MaxHeaderBytes != DefaultMaxHeaderBytes {
 		t.Errorf("MaxHeaderBytes = %d, want %d", cfg.MaxHeaderBytes, DefaultMaxHeaderBytes)
 	}
+	if cfg.UpstreamConnectTimeout != DefaultUpstreamConnectTimeout {
+		t.Errorf("UpstreamConnectTimeout = %v", cfg.UpstreamConnectTimeout)
+	}
+	if cfg.StreamFirstByteTimeout != DefaultStreamFirstByteTimeout {
+		t.Errorf("StreamFirstByteTimeout = %v", cfg.StreamFirstByteTimeout)
+	}
+	if cfg.StreamIdleTimeout != DefaultStreamIdleTimeout {
+		t.Errorf("StreamIdleTimeout = %v", cfg.StreamIdleTimeout)
+	}
+	if cfg.StreamTotalTimeout != DefaultStreamTotalTimeout {
+		t.Errorf("StreamTotalTimeout = %v", cfg.StreamTotalTimeout)
+	}
+	if cfg.MaxStreamResponseBytes != DefaultMaxStreamResponseBytes {
+		t.Errorf("MaxStreamResponseBytes = %d", cfg.MaxStreamResponseBytes)
+	}
+	if cfg.MaxConcurrentStreams != DefaultMaxConcurrentStreams {
+		t.Errorf("MaxConcurrentStreams = %d", cfg.MaxConcurrentStreams)
+	}
 }
 
 func TestLoadCustomValues(t *testing.T) {
@@ -54,6 +78,12 @@ func TestLoadCustomValues(t *testing.T) {
 	t.Setenv("GATEWAY_IDLE_TIMEOUT", "13s")
 	t.Setenv("GATEWAY_READ_HEADER_TIMEOUT", "3s")
 	t.Setenv("GATEWAY_MAX_HEADER_BYTES", "8192")
+	t.Setenv("GATEWAY_UPSTREAM_CONNECT_TIMEOUT", "4s")
+	t.Setenv("GATEWAY_STREAM_FIRST_BYTE_TIMEOUT", "5s")
+	t.Setenv("GATEWAY_STREAM_IDLE_TIMEOUT", "6s")
+	t.Setenv("GATEWAY_STREAM_TOTAL_TIMEOUT", "7m")
+	t.Setenv("GATEWAY_MAX_STREAM_RESPONSE_BYTES", "4096")
+	t.Setenv("GATEWAY_MAX_CONCURRENT_STREAMS", "16")
 
 	cfg, err := Load()
 	if err != nil {
@@ -82,6 +112,24 @@ func TestLoadCustomValues(t *testing.T) {
 	}
 	if cfg.MaxHeaderBytes != 8192 {
 		t.Errorf("MaxHeaderBytes = %d", cfg.MaxHeaderBytes)
+	}
+	if cfg.UpstreamConnectTimeout != 4*time.Second {
+		t.Errorf("UpstreamConnectTimeout = %v", cfg.UpstreamConnectTimeout)
+	}
+	if cfg.StreamFirstByteTimeout != 5*time.Second {
+		t.Errorf("StreamFirstByteTimeout = %v", cfg.StreamFirstByteTimeout)
+	}
+	if cfg.StreamIdleTimeout != 6*time.Second {
+		t.Errorf("StreamIdleTimeout = %v", cfg.StreamIdleTimeout)
+	}
+	if cfg.StreamTotalTimeout != 7*time.Minute {
+		t.Errorf("StreamTotalTimeout = %v", cfg.StreamTotalTimeout)
+	}
+	if cfg.MaxStreamResponseBytes != 4096 {
+		t.Errorf("MaxStreamResponseBytes = %d", cfg.MaxStreamResponseBytes)
+	}
+	if cfg.MaxConcurrentStreams != 16 {
+		t.Errorf("MaxConcurrentStreams = %d", cfg.MaxConcurrentStreams)
 	}
 }
 
@@ -133,6 +181,10 @@ func TestLoadRejectsInvalidServerTimeouts(t *testing.T) {
 		"GATEWAY_WRITE_TIMEOUT",
 		"GATEWAY_IDLE_TIMEOUT",
 		"GATEWAY_READ_HEADER_TIMEOUT",
+		"GATEWAY_UPSTREAM_CONNECT_TIMEOUT",
+		"GATEWAY_STREAM_FIRST_BYTE_TIMEOUT",
+		"GATEWAY_STREAM_IDLE_TIMEOUT",
+		"GATEWAY_STREAM_TOTAL_TIMEOUT",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv(name, "not-a-duration")

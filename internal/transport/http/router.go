@@ -2,6 +2,7 @@ package http
 
 import (
 	"io"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -24,12 +25,7 @@ func newRouter(state HealthState, maxRequestBodyBytes int64, executor handler.Ch
 	return newRouterWithModels(state, maxRequestBodyBytes, executor, nil, nil)
 }
 
-// NewRouterWithModels registers gateway routes with chat, authentication, and model-list services.
-func NewRouterWithModels(state HealthState, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
-	return newRouterWithModels(state, config.DefaultMaxRequestBodyBytes, executor, authenticator, lister)
-}
-
-func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
+func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister, limits handler.StreamLimits) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
@@ -37,7 +33,24 @@ func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor 
 	}))
 	router.GET("/healthz", handler.Liveness)
 	router.GET("/readyz", handler.Readiness(state))
-	router.POST("/v1/chat/completions", handler.ChatCompletions(executor, maxRequestBodyBytes))
+	router.POST("/v1/chat/completions", handler.ChatCompletionsWithStreamLimits(executor, maxRequestBodyBytes, limits))
 	router.GET("/v1/models", handler.Models(authenticator, lister))
 	return router
+}
+
+// NewRouterWithModels registers gateway routes with chat, authentication, and model-list services.
+func NewRouterWithModels(state HealthState, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
+	return newRouterWithModels(state, config.DefaultMaxRequestBodyBytes, executor, authenticator, lister)
+}
+
+func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
+	return newRouterWithStreamLimits(state, maxRequestBodyBytes, executor, authenticator, lister, handler.StreamLimits{
+		UpstreamConnectTimeout: config.DefaultUpstreamConnectTimeout,
+		FirstByteTimeout:       config.DefaultStreamFirstByteTimeout,
+		IdleTimeout:            config.DefaultStreamIdleTimeout,
+		TotalTimeout:           config.DefaultStreamTotalTimeout,
+		MaxResponseBytes:       config.DefaultMaxStreamResponseBytes,
+		MaxConcurrentStreams:   config.DefaultMaxConcurrentStreams,
+		HeartbeatInterval:      15 * time.Second,
+	})
 }

@@ -61,6 +61,12 @@ Server settings:
 | `GATEWAY_IDLE_TIMEOUT` | `60s` | Maximum duration to wait for the next keep-alive request |
 | `GATEWAY_READ_HEADER_TIMEOUT` | `5s` | Maximum duration for reading request headers |
 | `GATEWAY_MAX_HEADER_BYTES` | `1048576` | Maximum accepted request header size in bytes |
+| `GATEWAY_UPSTREAM_CONNECT_TIMEOUT` | `10s` | Maximum duration for starting an upstream stream |
+| `GATEWAY_STREAM_FIRST_BYTE_TIMEOUT` | `30s` | Maximum duration to receive the first upstream stream event |
+| `GATEWAY_STREAM_IDLE_TIMEOUT` | `30s` | Maximum duration between upstream stream events |
+| `GATEWAY_STREAM_TOTAL_TIMEOUT` | `5m` | Maximum duration of one streaming response |
+| `GATEWAY_MAX_STREAM_RESPONSE_BYTES` | `16777216` | Maximum downstream SSE response size in bytes |
+| `GATEWAY_MAX_CONCURRENT_STREAMS` | `128` | Maximum concurrent streaming responses |
 
 Endpoints:
 
