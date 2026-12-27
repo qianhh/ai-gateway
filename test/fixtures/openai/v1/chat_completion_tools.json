@@ -1,0 +1,31 @@
+{
+  "request": {
+    "model": "gpt-a",
+    "messages": [
+      {"role": "user", "content": "Look up the weather in Taipei."}
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Get weather for a city.",
+          "parameters": {
+            "type": "object",
+            "properties": {"city": {"type": "string"}},
+            "required": ["city"]
+          }
+        }
+      }
+    ],
+    "tool_choice": "auto",
+    "parallel_tool_calls": true
+  },
+  "expected": {
+    "object": "chat.completion",
+    "tool_call_id": "call-contract",
+    "tool_call_name": "get_weather",
+    "tool_call_arguments": "{\"city\":\"Taipei\"}",
+    "finish_reason": "tool_calls"
+  }
+}

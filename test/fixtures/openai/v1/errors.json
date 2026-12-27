@@ -1,0 +1,37 @@
+{
+  "unsupported_multimodal": {
+    "request": {
+      "model": "gpt-a",
+      "messages": [
+        {
+          "role": "user",
+          "content": [
+            {"type": "text", "text": "Describe this image"},
+            {"type": "image_url", "image_url": {"url": "https://example.invalid/image.png"}}
+          ]
+        }
+      ]
+    },
+    "status": 400,
+    "type": "invalid_request_error",
+    "code": "unsupported_parameter"
+  },
+  "unsupported_top_level_field": {
+    "request": {
+      "model": "gpt-a",
+      "messages": [{"role": "user", "content": "hello"}],
+      "modalities": ["image"]
+    },
+    "status": 400,
+    "type": "invalid_request_error",
+    "code": "unsupported_parameter"
+  },
+  "missing_model": {
+    "request": {
+      "messages": [{"role": "user", "content": "hello"}]
+    },
+    "status": 400,
+    "type": "invalid_request_error",
+    "code": "missing_required_parameter"
+  }
+}
