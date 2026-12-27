@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -46,7 +47,39 @@ func NewServerWithServices(cfg config.Config, executor handler.ChatCompletionExe
 
 func newServerWithModels(cfg config.Config, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *Server {
 	s := &Server{}
-	s.engine = newRouterWithModels(s, cfg.MaxRequestBodyBytes, executor, authenticator, lister)
+	upstreamConnectTimeout := cfg.UpstreamConnectTimeout
+	if upstreamConnectTimeout == 0 {
+		upstreamConnectTimeout = config.DefaultUpstreamConnectTimeout
+	}
+	streamFirstByteTimeout := cfg.StreamFirstByteTimeout
+	if streamFirstByteTimeout == 0 {
+		streamFirstByteTimeout = config.DefaultStreamFirstByteTimeout
+	}
+	streamIdleTimeout := cfg.StreamIdleTimeout
+	if streamIdleTimeout == 0 {
+		streamIdleTimeout = config.DefaultStreamIdleTimeout
+	}
+	streamTotalTimeout := cfg.StreamTotalTimeout
+	if streamTotalTimeout == 0 {
+		streamTotalTimeout = config.DefaultStreamTotalTimeout
+	}
+	maxStreamResponseBytes := cfg.MaxStreamResponseBytes
+	if maxStreamResponseBytes == 0 {
+		maxStreamResponseBytes = config.DefaultMaxStreamResponseBytes
+	}
+	maxConcurrentStreams := cfg.MaxConcurrentStreams
+	if maxConcurrentStreams == 0 {
+		maxConcurrentStreams = config.DefaultMaxConcurrentStreams
+	}
+	s.engine = newRouterWithStreamLimits(s, cfg.MaxRequestBodyBytes, executor, authenticator, lister, handler.StreamLimits{
+		UpstreamConnectTimeout: upstreamConnectTimeout,
+		FirstByteTimeout:       streamFirstByteTimeout,
+		IdleTimeout:            streamIdleTimeout,
+		TotalTimeout:           streamTotalTimeout,
+		MaxResponseBytes:       maxStreamResponseBytes,
+		MaxConcurrentStreams:   maxConcurrentStreams,
+		HeartbeatInterval:      15 * time.Second,
+	})
 	s.httpServer = &nethttp.Server{
 		Addr:              cfg.Addr,
 		Handler:           s.engine,

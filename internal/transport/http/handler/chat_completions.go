@@ -32,6 +32,51 @@ type ChatCompletionStreamer interface {
 // ChatCompletionRequest contains the supported initial chat completion fields.
 type ChatCompletionRequest = chat.CompletionRequest
 
+// StreamLimits bounds the lifecycle and concurrency of streaming chat completions.
+type StreamLimits struct {
+	UpstreamConnectTimeout time.Duration
+	FirstByteTimeout       time.Duration
+	IdleTimeout            time.Duration
+	TotalTimeout           time.Duration
+	MaxResponseBytes       int64
+	MaxConcurrentStreams   int
+	HeartbeatInterval      time.Duration
+}
+
+type streamLimiter struct {
+	semaphore chan struct{}
+}
+
+func newStreamLimiter(maxConcurrentStreams int) *streamLimiter {
+	limiter := &streamLimiter{}
+	if maxConcurrentStreams > 0 {
+		limiter.semaphore = make(chan struct{}, maxConcurrentStreams)
+	}
+	return limiter
+}
+
+func (l *streamLimiter) acquire() bool {
+	if l == nil || l.semaphore == nil {
+		return true
+	}
+	select {
+	case l.semaphore <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *streamLimiter) release() {
+	if l == nil || l.semaphore == nil {
+		return
+	}
+	select {
+	case <-l.semaphore:
+	default:
+	}
+}
+
 // ChatCompletionMessage contains a text message or an assistant tool-call message.
 type ChatCompletionMessage = chat.Message
 
@@ -57,7 +102,30 @@ type JSONSchemaFormat = chat.JSONSchemaFormat
 type StreamOptions = chat.StreamOptions
 
 // ChatCompletions returns a handler that validates requests before dispatch.
-func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, authenticators ...APIKeyAuthenticator) gin.HandlerFunc {
+func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.HandlerFunc {
+	return ChatCompletionsWithStreamLimits(executor, maxBodyBytes, StreamLimits{
+		UpstreamConnectTimeout: 10 * time.Second,
+		FirstByteTimeout:       30 * time.Second,
+		IdleTimeout:            30 * time.Second,
+		TotalTimeout:           5 * time.Minute,
+		MaxResponseBytes:       16 << 20,
+		MaxConcurrentStreams:   128,
+		HeartbeatInterval:      15 * time.Second,
+	})
+}
+
+// ChatCompletionsWithStreamLimits returns a handler with bounded streaming resources.
+func ChatCompletionsWithStreamLimits(executor ChatCompletionExecutor, maxBodyBytes int64, limits StreamLimits) gin.HandlerFunc {
+	return chatCompletions(executor, maxBodyBytes, limits, nil, false)
+}
+
+// ChatCompletionsWithAuthAndStreamLimits requires a valid Bearer key before dispatch.
+func ChatCompletionsWithAuthAndStreamLimits(executor ChatCompletionExecutor, maxBodyBytes int64, authenticator APIKeyAuthenticator, limits StreamLimits) gin.HandlerFunc {
+	return chatCompletions(executor, maxBodyBytes, limits, authenticator, true)
+}
+
+func chatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, limits StreamLimits, authenticator APIKeyAuthenticator, requireAuth bool) gin.HandlerFunc {
+	limiter := newStreamLimiter(limits.MaxConcurrentStreams)
 	return func(c *gin.Context) {
 		if maxBodyBytes <= 0 {
 			writeAPIError(c, NewAPIError(ErrorInternal, "", ""))
@@ -99,12 +167,12 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, authen
 			writeAPIError(c, err)
 			return
 		}
-		if len(authenticators) > 0 {
-			if authenticators[0] == nil {
+		if requireAuth {
+			if authenticator == nil {
 				writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
 				return
 			}
-			if _, err := AuthenticateBearer(c, authenticators[0]); err != nil {
+			if _, err := AuthenticateBearer(c, authenticator); err != nil {
 				writeAPIError(c, err)
 				return
 			}
@@ -115,7 +183,7 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, authen
 		}
 		if request.Stream {
 			if streamer, ok := executor.(ChatCompletionStreamer); ok {
-				writeStreamingChatCompletion(c, streamer, request)
+				writeStreamingChatCompletionWithLimits(c, streamer, request, limits, limiter)
 				return
 			}
 		}
@@ -138,20 +206,87 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, authen
 }
 
 func writeStreamingChatCompletion(c *gin.Context, streamer ChatCompletionStreamer, request ChatCompletionRequest) {
-	writeStreamingChatCompletionWithHeartbeat(c, streamer, request, 15*time.Second)
+	writeStreamingChatCompletionWithLimits(c, streamer, request, StreamLimits{
+		UpstreamConnectTimeout: 10 * time.Second,
+		FirstByteTimeout:       30 * time.Second,
+		IdleTimeout:            30 * time.Second,
+		TotalTimeout:           5 * time.Minute,
+		MaxResponseBytes:       16 << 20,
+		MaxConcurrentStreams:   128,
+		HeartbeatInterval:      15 * time.Second,
+	}, newStreamLimiter(128))
 }
 
 func writeStreamingChatCompletionWithHeartbeat(c *gin.Context, streamer ChatCompletionStreamer, request ChatCompletionRequest, heartbeatInterval time.Duration) {
-	streamCtx, cancelStream := context.WithCancel(c.Request.Context())
+	writeStreamingChatCompletionWithLimits(c, streamer, request, StreamLimits{
+		UpstreamConnectTimeout: 10 * time.Second,
+		FirstByteTimeout:       30 * time.Second,
+		IdleTimeout:            30 * time.Second,
+		TotalTimeout:           5 * time.Minute,
+		MaxResponseBytes:       16 << 20,
+		MaxConcurrentStreams:   128,
+		HeartbeatInterval:      heartbeatInterval,
+	}, newStreamLimiter(128))
+}
+
+type streamSetupResult struct {
+	events <-chan chat.StreamEvent
+	err    error
+}
+
+func writeStreamingChatCompletionWithLimits(c *gin.Context, streamer ChatCompletionStreamer, request ChatCompletionRequest, limits StreamLimits, limiter *streamLimiter) {
+	if !limiter.acquire() {
+		writeAPIError(c, NewAPIError(ErrorUpstreamUnavailable, "", ""))
+		return
+	}
+	defer limiter.release()
+
+	var streamCtx context.Context
+	var cancelStream context.CancelFunc
+	if limits.TotalTimeout > 0 {
+		streamCtx, cancelStream = context.WithTimeout(c.Request.Context(), limits.TotalTimeout)
+	} else {
+		streamCtx, cancelStream = context.WithCancel(c.Request.Context())
+	}
 	defer cancelStream()
 
-	events, err := streamer.Stream(streamCtx, request)
-	if err != nil {
+	setup := make(chan streamSetupResult, 1)
+	go func() {
+		events, err := streamer.Stream(streamCtx, request)
+		setup <- streamSetupResult{events: events, err: err}
+	}()
+
+	var setupTimer *time.Timer
+	var setupTimeout <-chan time.Time
+	if limits.UpstreamConnectTimeout > 0 {
+		setupTimer = time.NewTimer(limits.UpstreamConnectTimeout)
+		setupTimeout = setupTimer.C
+		defer setupTimer.Stop()
+	}
+
+	var setupResult streamSetupResult
+	select {
+	case setupResult = <-setup:
+	case <-setupTimeout:
+		cancelStream()
+		if c.Request.Context().Err() == nil {
+			writeAPIError(c, NewAPIError(ErrorUpstreamTimeout, "", ""))
+		}
+		return
+	case <-streamCtx.Done():
+		return
+	}
+	if setupResult.err != nil {
 		if streamCtx.Err() == nil {
-			writeAPIError(c, err)
+			writeAPIError(c, setupResult.err)
 		}
 		return
 	}
+	if setupResult.events == nil {
+		writeAPIError(c, NewAPIError(ErrorUpstreamUnavailable, "", ""))
+		return
+	}
+	events := setupResult.events
 
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache, no-transform")
@@ -159,47 +294,110 @@ func writeStreamingChatCompletionWithHeartbeat(c *gin.Context, streamer ChatComp
 	c.Status(http.StatusOK)
 	writer := newSSEWriter(c.Writer)
 	if writer.Flush() != nil {
+		cancelStream()
 		return
 	}
 
 	var heartbeatTicker *time.Ticker
 	var heartbeat <-chan time.Time
-	if heartbeatInterval > 0 {
-		heartbeatTicker = time.NewTicker(heartbeatInterval)
+	if limits.HeartbeatInterval > 0 {
+		heartbeatTicker = time.NewTicker(limits.HeartbeatInterval)
 		heartbeat = heartbeatTicker.C
 		defer heartbeatTicker.Stop()
 	}
 
+	var firstByteTimer *time.Timer
+	var firstByteTimeout <-chan time.Time
+	if limits.FirstByteTimeout > 0 {
+		firstByteTimer = time.NewTimer(limits.FirstByteTimeout)
+		firstByteTimeout = firstByteTimer.C
+		defer firstByteTimer.Stop()
+	}
+
+	var idleTimer *time.Timer
+	var idleTimeout <-chan time.Time
+	var idleStarted bool
+
+	responseBytes := int64(0)
+	firstByteReceived := false
+
 	for {
 		select {
 		case <-streamCtx.Done():
+			if c.Request.Context().Err() == nil {
+				writeSSEStreamError(writer)
+			}
+			return
+		case <-firstByteTimeout:
+			cancelStream()
+			if c.Request.Context().Err() == nil {
+				writeSSEStreamError(writer)
+			}
+			return
+		case <-idleTimeout:
+			cancelStream()
+			if c.Request.Context().Err() == nil {
+				writeSSEStreamError(writer)
+			}
 			return
 		case <-heartbeat:
 			if writer.WriteComment("keep-alive") != nil {
+				cancelStream()
 				return
 			}
 		case event, ok := <-events:
 			if !ok {
+				if streamCtx.Err() != nil {
+					if c.Request.Context().Err() == nil {
+						writeSSEStreamError(writer)
+					}
+				} else {
+					if err := writer.WriteString("data: [DONE]\n\n"); err != nil {
+						cancelStream()
+					}
+				}
 				return
 			}
 			if streamCtx.Err() != nil {
 				return
 			}
-			if event.Error != nil {
-				payload, marshalErr := json.Marshal(map[string]any{
-					"error": map[string]string{
-						"message": "The upstream stream failed.",
-						"type":    "server_error",
-						"code":    "upstream_error",
-					},
-				})
-				if marshalErr == nil {
-					_ = writer.WriteData(payload)
+			if !firstByteReceived {
+				firstByteReceived = true
+				if firstByteTimer != nil {
+					if !firstByteTimer.Stop() {
+						select {
+						case <-firstByteTimer.C:
+						default:
+						}
+					}
+					firstByteTimeout = nil
 				}
+				if !idleStarted && limits.IdleTimeout > 0 {
+					idleTimer = time.NewTimer(limits.IdleTimeout)
+					idleTimeout = idleTimer.C
+					idleStarted = true
+					defer idleTimer.Stop()
+				}
+			}
+			if idleStarted {
+				if !idleTimer.Stop() {
+					select {
+					case <-idleTimer.C:
+					default:
+					}
+				}
+				idleTimer.Reset(limits.IdleTimeout)
+				idleTimeout = idleTimer.C
+			}
+			if event.Error != nil {
+				writeSSEStreamErrorCode(writer, "upstream_error")
+				cancelStream()
 				return
 			}
 			if event.Done {
-				_ = writer.WriteString("data: [DONE]\n\n")
+				if err := writer.WriteString("data: [DONE]\n\n"); err != nil {
+					cancelStream()
+				}
 				return
 			}
 			if event.Chunk != nil {
@@ -207,7 +405,15 @@ func writeStreamingChatCompletionWithHeartbeat(c *gin.Context, streamer ChatComp
 				if marshalErr != nil {
 					return
 				}
-				if writer.WriteData(payload) != nil {
+				frameBytes := int64(len("data: ")) + int64(len(payload)) + int64(len("\n\n"))
+				if limits.MaxResponseBytes > 0 && responseBytes+frameBytes > limits.MaxResponseBytes {
+					writeSSEStreamErrorCode(writer, "response_too_large")
+					cancelStream()
+					return
+				}
+				responseBytes += frameBytes
+				if err := writer.WriteData(payload); err != nil {
+					cancelStream()
 					return
 				}
 			} else if event.Usage != nil {
@@ -220,7 +426,15 @@ func writeStreamingChatCompletionWithHeartbeat(c *gin.Context, streamer ChatComp
 				if marshalErr != nil {
 					return
 				}
-				if writer.WriteData(payload) != nil {
+				frameBytes := int64(len("data: ")) + int64(len(payload)) + int64(len("\n\n"))
+				if limits.MaxResponseBytes > 0 && responseBytes+frameBytes > limits.MaxResponseBytes {
+					writeSSEStreamErrorCode(writer, "response_too_large")
+					cancelStream()
+					return
+				}
+				responseBytes += frameBytes
+				if err := writer.WriteData(payload); err != nil {
+					cancelStream()
 					return
 				}
 			}
@@ -230,6 +444,23 @@ func writeStreamingChatCompletionWithHeartbeat(c *gin.Context, streamer ChatComp
 
 type sseWriter struct {
 	writer gin.ResponseWriter
+}
+
+func writeSSEStreamError(writer *sseWriter) {
+	writeSSEStreamErrorCode(writer, "upstream_timeout")
+}
+
+func writeSSEStreamErrorCode(writer *sseWriter, code string) {
+	payload, err := json.Marshal(map[string]any{
+		"error": map[string]string{
+			"message": "The upstream stream failed.",
+			"type":    "server_error",
+			"code":    code,
+		},
+	})
+	if err == nil {
+		_ = writer.WriteData(payload)
+	}
 }
 
 func newSSEWriter(writer gin.ResponseWriter) *sseWriter {

@@ -350,6 +350,137 @@ func TestSSEWriterDataFrameFlushes(t *testing.T) {
 	}
 }
 
+type noEventStreamExecutor struct{}
+
+func (noEventStreamExecutor) Complete(context.Context, ChatCompletionRequest) (json.RawMessage, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (noEventStreamExecutor) Stream(context.Context, ChatCompletionRequest) (<-chan chat.StreamEvent, error) {
+	events := make(chan chat.StreamEvent)
+	return events, nil
+}
+
+func TestStreamingChatCompletionFirstByteTimeout(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	writeStreamingChatCompletionWithLimits(c, noEventStreamExecutor{}, ChatCompletionRequest{}, StreamLimits{
+		UpstreamConnectTimeout: time.Second,
+		FirstByteTimeout:       15 * time.Millisecond,
+		IdleTimeout:            time.Second,
+		TotalTimeout:           time.Second,
+		MaxResponseBytes:       1024,
+		HeartbeatInterval:      0,
+	}, newStreamLimiter(1))
+
+	if !strings.Contains(recorder.Body.String(), `"code":"upstream_timeout"`) {
+		t.Errorf("stream body = %q, want upstream timeout error", recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "data: [DONE]") {
+		t.Errorf("stream body = %q, want no terminal marker", recorder.Body.String())
+	}
+}
+
+func TestStreamingChatCompletionResponseSizeLimit(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	executor := &testChatCompletionExecutor{streamEvents: []chat.StreamEvent{{
+		Chunk: &chat.StreamChunk{
+			ID: "chatcmpl-size", Object: "chat.completion.chunk", Model: "m",
+			Choices: []chat.StreamChoice{{Index: 0, Delta: chat.Message{
+				Role: "assistant", Content: json.RawMessage(`"oversized"`),
+			}}},
+		},
+	}}}
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+
+	writeStreamingChatCompletionWithLimits(c, executor, ChatCompletionRequest{}, StreamLimits{
+		UpstreamConnectTimeout: time.Second,
+		FirstByteTimeout:       time.Second,
+		IdleTimeout:            time.Second,
+		TotalTimeout:           time.Second,
+		MaxResponseBytes:       1,
+		HeartbeatInterval:      0,
+	}, newStreamLimiter(1))
+
+	if !strings.Contains(recorder.Body.String(), `"code":"response_too_large"`) {
+		t.Errorf("stream body = %q, want response size error", recorder.Body.String())
+	}
+	if strings.Contains(recorder.Body.String(), "data: [DONE]") {
+		t.Errorf("stream body = %q, want no terminal marker", recorder.Body.String())
+	}
+}
+
+func TestStreamLimiterReleasesSlot(t *testing.T) {
+	limiter := newStreamLimiter(1)
+	if !limiter.acquire() {
+		t.Fatal("first acquire() = false, want true")
+	}
+	if limiter.acquire() {
+		t.Fatal("second acquire() = true, want false")
+	}
+	limiter.release()
+	if !limiter.acquire() {
+		t.Fatal("acquire() after release = false, want true")
+	}
+}
+
+type cancellationStreamExecutor struct {
+	upstreamDone chan struct{}
+}
+
+func (e *cancellationStreamExecutor) Complete(context.Context, ChatCompletionRequest) (json.RawMessage, error) {
+	return nil, errors.New("not implemented")
+}
+
+func (e *cancellationStreamExecutor) Stream(ctx context.Context, _ ChatCompletionRequest) (<-chan chat.StreamEvent, error) {
+	events := make(chan chat.StreamEvent)
+	go func() {
+		defer close(events)
+		<-ctx.Done()
+		close(e.upstreamDone)
+	}()
+	return events, nil
+}
+
+func TestStreamingChatCompletionCancelsUpstreamOnClientCancellation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	executor := &cancellationStreamExecutor{upstreamDone: make(chan struct{})}
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(requestCtx)
+
+	done := make(chan struct{})
+	go func() {
+		writeStreamingChatCompletionWithLimits(c, executor, ChatCompletionRequest{}, StreamLimits{
+			UpstreamConnectTimeout: time.Second,
+			FirstByteTimeout:       time.Second,
+			IdleTimeout:            time.Second,
+			TotalTimeout:           time.Second,
+			MaxResponseBytes:       1024,
+			HeartbeatInterval:      0,
+		}, newStreamLimiter(1))
+		close(done)
+	}()
+
+	cancelRequest()
+	select {
+	case <-executor.upstreamDone:
+	case <-time.After(time.Second):
+		t.Fatal("upstream context was not canceled")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("stream handler did not stop after client cancellation")
+	}
+}
+
 func TestChatCompletionsDoNotExposeExecutorErrors(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	executor := &testChatCompletionExecutor{err: errors.New("provider credential=secret raw body")}

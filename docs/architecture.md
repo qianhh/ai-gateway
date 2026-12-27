@@ -126,12 +126,20 @@ The response message is selected by the gateway from the mapped code; untrusted 
 All proxy layers must disable response buffering and compression/transformation, allow chunks to be forwarded immediately, and set read timeouts higher than the maximum permitted idle time. For Nginx, at minimum verify the ingress location has:
 
 ```nginx
+location /v1/chat/completions {
+proxy_http_version 1.1;
+proxy_set_header Connection "";
 proxy_buffering off;
+proxy_request_buffering off;
 proxy_cache off;
-proxy_read_timeout 3600s;
+gzip off;
+proxy_read_timeout 6m;
+}
 ```
 
-Also verify that Ingress/CDN/service mesh layers have not re-enabled buffering, compression, or an overly short idle timeout. Set values according to the product's maximum stream duration rather than copying the example blindly. Deployment acceptance should measure time to first chunk, inter-chunk intervals, heartbeat traversal, and upstream cancellation after client disconnect, not merely verify that `text/event-stream` is returned.
+`proxy_read_timeout` is an inactivity timeout between reads from the gateway, so keep it above the configured stream idle timeout (30s by default) and heartbeat interval (15s by default). The example 6m also exceeds the default 5m total stream limit. For other limits, set it above the configured total duration with operational margin. `gzip off` disables Nginx compression at this location; configure equivalent compression exclusions in other proxy layers. Do not enable `proxy_ignore_headers X-Accel-Buffering` for this route.
+
+Run `go test ./internal/transport/http -run TestReverseProxySSE -count=1` to verify chunk visibility and disconnect cancellation through Go's HTTP reverse proxy. Also verify that deployed Ingress/CDN/service mesh layers have not re-enabled buffering, compression, or an overly short idle timeout. Deployment acceptance should measure time to first chunk, inter-chunk intervals, heartbeat traversal, and upstream cancellation after client disconnect, not merely verify that `text/event-stream` is returned.
 
 ## 5. Identity, Keys, and Tenant Isolation
 

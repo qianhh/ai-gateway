@@ -692,6 +692,54 @@ func TestChatCompletionServicePreservesRequestCancellation(t *testing.T) {
 	}
 }
 
+type blockingStreamAdapter struct {
+	provider.Adapter
+	started   chan struct{}
+	delivered chan struct{}
+}
+
+func (a *blockingStreamAdapter) Stream(ctx context.Context, _ provider.Request) (<-chan provider.StreamEvent, error) {
+	events := make(chan provider.StreamEvent)
+	go func() {
+		defer close(events)
+		close(a.started)
+		select {
+		case <-ctx.Done():
+		case events <- provider.StreamEvent{Type: provider.StreamEventChunk, Chunk: &provider.StreamChunk{
+			ID: "chatcmpl-cancel", Choices: []provider.StreamChoice{{Index: 0, Delta: provider.Message{Role: "assistant"}}},
+		}}:
+			close(a.delivered)
+			<-ctx.Done()
+		}
+	}()
+	return events, nil
+}
+
+func TestChatCompletionServiceStopsNormalizationOnCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	adapter := &blockingStreamAdapter{
+		Adapter: provider.NewFakeAdapter(provider.FakeSuccess),
+		started: make(chan struct{}), delivered: make(chan struct{}),
+	}
+	events, err := NewChatCompletionService(adapter).Stream(ctx, chat.CompletionRequest{Model: "m", Stream: true})
+	if err != nil {
+		t.Fatalf("Stream() error = %v", err)
+	}
+	<-adapter.started
+	<-adapter.delivered
+	cancel()
+
+	select {
+	case _, ok := <-events:
+		if ok {
+			t.Fatal("stream emitted an event after cancellation")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("normalized stream did not stop after cancellation")
+	}
+}
+
 func TestChatCompletionServiceRejectsUnsupportedToolCapability(t *testing.T) {
 	fake := provider.NewFakeAdapter(provider.FakeSuccess)
 	adapter := &capabilityAdapter{
