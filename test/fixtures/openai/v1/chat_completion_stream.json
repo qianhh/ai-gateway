@@ -1,0 +1,18 @@
+{
+  "request": {
+    "model": "gpt-a",
+    "messages": [
+      {"role": "user", "content": "Stream a greeting."}
+    ],
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  "expected": {
+    "content_type": "text/event-stream; charset=utf-8",
+    "finish_reason": "stop",
+    "usage_present": true,
+    "terminal_marker": "[DONE]"
+  }
+}
