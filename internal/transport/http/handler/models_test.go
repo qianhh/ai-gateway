@@ -79,6 +79,7 @@ func TestModelsRejectsMissingAndInvalidCredentials(t *testing.T) {
 		wantStatus    int
 	}{
 		{name: "missing", wantCode: ErrorMissingAPIKey, wantStatus: http.StatusUnauthorized},
+		{name: "query string key", authorization: "", wantCode: ErrorMissingAPIKey, wantStatus: http.StatusUnauthorized},
 		{name: "wrong scheme", authorization: "Basic secret", wantCode: ErrorMissingAPIKey, wantStatus: http.StatusUnauthorized},
 		{
 			name:          "invalid key",
@@ -92,7 +93,7 @@ func TestModelsRejectsMissingAndInvalidCredentials(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			router := gin.New()
 			router.GET("/v1/models", Models(tt.authenticator, &testModelLister{}))
-			request := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+			request := httptest.NewRequest(http.MethodGet, "/v1/models?api_key=secret", nil)
 			if tt.authorization != "" {
 				request.Header.Set("Authorization", tt.authorization)
 			}

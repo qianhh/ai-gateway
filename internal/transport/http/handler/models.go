@@ -24,30 +24,13 @@ type ModelLister interface {
 // Models returns a handler for the tenant-scoped OpenAI-compatible model list.
 func Models(authenticator APIKeyAuthenticator, lister ModelLister) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		authorization := strings.TrimSpace(c.GetHeader("Authorization"))
-		if authorization == "" {
-			writeAPIError(c, NewAPIError(ErrorMissingAPIKey, "", ""))
-			return
-		}
-
-		parts := strings.Fields(authorization)
-		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
-			writeAPIError(c, NewAPIError(ErrorMissingAPIKey, "", ""))
-			return
-		}
 		if authenticator == nil {
 			writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
 			return
 		}
-
-		principal, err := authenticator.Authenticate(c.Request.Context(), parts[1])
+		principal, err := AuthenticateBearer(c, authenticator)
 		if err != nil {
-			var apiErr *APIError
-			if errors.As(err, &apiErr) {
-				writeAPIError(c, apiErr)
-				return
-			}
-			writeAPIError(c, NewAPIError(ErrorInvalidAPIKey, "", ""))
+			writeAPIError(c, err)
 			return
 		}
 		if strings.TrimSpace(principal.TenantID) == "" || strings.TrimSpace(principal.KeyID) == "" {
@@ -69,4 +52,28 @@ func Models(authenticator APIKeyAuthenticator, lister ModelLister) gin.HandlerFu
 		}
 		c.JSON(http.StatusOK, result)
 	}
+}
+
+// AuthenticateBearer resolves only credentials supplied through the Authorization header.
+func AuthenticateBearer(c *gin.Context, authenticator APIKeyAuthenticator) (chat.Principal, *APIError) {
+	authorization := strings.TrimSpace(c.GetHeader("Authorization"))
+	if authorization == "" {
+		return chat.Principal{}, NewAPIError(ErrorMissingAPIKey, "", "")
+	}
+	parts := strings.Fields(authorization)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
+		return chat.Principal{}, NewAPIError(ErrorMissingAPIKey, "", "")
+	}
+	principal, err := authenticator.Authenticate(c.Request.Context(), parts[1])
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			return chat.Principal{}, apiErr
+		}
+		return chat.Principal{}, NewAPIError(ErrorInvalidAPIKey, "", "")
+	}
+	if strings.TrimSpace(principal.TenantID) == "" || strings.TrimSpace(principal.KeyID) == "" {
+		return chat.Principal{}, NewAPIError(ErrorInvalidAPIKey, "", "")
+	}
+	return principal, nil
 }

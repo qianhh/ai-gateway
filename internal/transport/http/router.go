@@ -37,7 +37,7 @@ func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor 
 	}))
 	router.GET("/healthz", handler.Liveness)
 	router.GET("/readyz", handler.Readiness(state))
-	router.POST("/v1/chat/completions", handler.ChatCompletions(executor, maxRequestBodyBytes))
+	router.POST("/v1/chat/completions", handler.ChatCompletions(executor, maxRequestBodyBytes, authenticator))
 	router.GET("/v1/models", handler.Models(authenticator, lister))
 	return router
 }

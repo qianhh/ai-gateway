@@ -57,7 +57,7 @@ type JSONSchemaFormat = chat.JSONSchemaFormat
 type StreamOptions = chat.StreamOptions
 
 // ChatCompletions returns a handler that validates requests before dispatch.
-func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.HandlerFunc {
+func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, authenticators ...APIKeyAuthenticator) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if maxBodyBytes <= 0 {
 			writeAPIError(c, NewAPIError(ErrorInternal, "", ""))
@@ -98,6 +98,16 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.Ha
 		if err := validateChatCompletionRequest(request); err != nil {
 			writeAPIError(c, err)
 			return
+		}
+		if len(authenticators) > 0 {
+			if authenticators[0] == nil {
+				writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
+				return
+			}
+			if _, err := AuthenticateBearer(c, authenticators[0]); err != nil {
+				writeAPIError(c, err)
+				return
+			}
 		}
 		if executor == nil {
 			writeAPIError(c, NewAPIError(ErrorUpstreamUnavailable, "", ""))
