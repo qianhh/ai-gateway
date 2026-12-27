@@ -116,6 +116,15 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.Ha
 
 // ChatCompletionsWithStreamLimits returns a handler with bounded streaming resources.
 func ChatCompletionsWithStreamLimits(executor ChatCompletionExecutor, maxBodyBytes int64, limits StreamLimits) gin.HandlerFunc {
+	return chatCompletions(executor, maxBodyBytes, limits, nil, false)
+}
+
+// ChatCompletionsWithAuthAndStreamLimits requires a valid Bearer key before dispatch.
+func ChatCompletionsWithAuthAndStreamLimits(executor ChatCompletionExecutor, maxBodyBytes int64, authenticator APIKeyAuthenticator, limits StreamLimits) gin.HandlerFunc {
+	return chatCompletions(executor, maxBodyBytes, limits, authenticator, true)
+}
+
+func chatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, limits StreamLimits, authenticator APIKeyAuthenticator, requireAuth bool) gin.HandlerFunc {
 	limiter := newStreamLimiter(limits.MaxConcurrentStreams)
 	return func(c *gin.Context) {
 		if maxBodyBytes <= 0 {
@@ -157,6 +166,16 @@ func ChatCompletionsWithStreamLimits(executor ChatCompletionExecutor, maxBodyByt
 		if err := validateChatCompletionRequest(request); err != nil {
 			writeAPIError(c, err)
 			return
+		}
+		if requireAuth {
+			if authenticator == nil {
+				writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
+				return
+			}
+			if _, err := AuthenticateBearer(c, authenticator); err != nil {
+				writeAPIError(c, err)
+				return
+			}
 		}
 		if executor == nil {
 			writeAPIError(c, NewAPIError(ErrorUpstreamUnavailable, "", ""))

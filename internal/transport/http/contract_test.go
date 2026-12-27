@@ -289,6 +289,7 @@ func performContractRequest(s *Server, method, path string, request map[string]a
 	body, _ := json.Marshal(request)
 	req := httptest.NewRequest(method, path, strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer contract-key")
 	recorder := httptest.NewRecorder()
 	s.Engine().ServeHTTP(recorder, req)
 	return recorder

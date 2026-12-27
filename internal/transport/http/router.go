@@ -33,7 +33,7 @@ func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, exe
 	}))
 	router.GET("/healthz", handler.Liveness)
 	router.GET("/readyz", handler.Readiness(state))
-	router.POST("/v1/chat/completions", handler.ChatCompletionsWithStreamLimits(executor, maxRequestBodyBytes, limits))
+	router.POST("/v1/chat/completions", handler.ChatCompletionsWithAuthAndStreamLimits(executor, maxRequestBodyBytes, authenticator, limits))
 	router.GET("/v1/models", handler.Models(authenticator, lister))
 	return router
 }

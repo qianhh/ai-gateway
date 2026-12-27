@@ -22,6 +22,12 @@ type reverseProxySSEExecutor struct {
 	requestCanceled chan struct{}
 }
 
+type reverseProxySSEAuthenticator struct{}
+
+func (reverseProxySSEAuthenticator) Authenticate(context.Context, string) (chat.Principal, error) {
+	return chat.Principal{TenantID: "tenant-a", KeyID: "key-a"}, nil
+}
+
 func (e *reverseProxySSEExecutor) Complete(context.Context, handler.ChatCompletionRequest) (json.RawMessage, error) {
 	return nil, nil
 }
@@ -48,7 +54,7 @@ func TestReverseProxySSEFlushesChunksAndCancelsUpstreamOnDisconnect(t *testing.T
 	executor := &reverseProxySSEExecutor{
 		requestCanceled: make(chan struct{}),
 	}
-	gateway := httptest.NewServer(NewServerWithConfig(configForProxyTest(), executor).Engine())
+	gateway := httptest.NewServer(NewServerWithServices(configForProxyTest(), executor, reverseProxySSEAuthenticator{}, nil).Engine())
 	defer gateway.Close()
 	gatewayURL, err := url.Parse(gateway.URL)
 	if err != nil {
@@ -65,6 +71,7 @@ func TestReverseProxySSEFlushesChunksAndCancelsUpstreamOnDisconnect(t *testing.T
 		t.Fatal(err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Authorization", "Bearer proxy-test-key")
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
 		t.Fatal(err)
