@@ -150,6 +150,8 @@ proxy_read_timeout 6m;
 - 签发时授予最小权限和可选模型范围；轮换支持短暂的新旧 key 重叠，完成客户端迁移后吊销旧 key。吊销后拒绝新请求；在途请求按明确的策略完成或取消。
 - 对 key 元数据设置短期正向缓存，并用 Redis 失效通知降低吊销延迟；缓存最大陈旧时间必须有硬上限并在文档/API 中说明。缓存过期后须回查 PostgreSQL；若数据库不可用则认证 fail closed 并返回依赖故障，不能继续信任过期的 active 状态。若要求严格即时吊销，则认证路径必须进行同步权威检查，不能依赖异步缓存失效。
 
+当前 `internal/auth` 生命周期服务生成 128 位 key ID 和 256 位 secret，仅存储 HMAC-SHA-256 verifier，并只在签发或轮换时返回完整 key。构造服务时可配置正向缓存 TTL，上限为 30 秒；缓存未命中或过期时必须读取权威存储，存储错误时认证 fail closed。轮换由存储层通过一次原子操作创建新 key，并设置旧 key 的 `ValidUntil` 重叠截止时间；吊销会立即清除本实例缓存。多副本存储适配器应发布失效通知（例如通过 Redis），同时保留 30 秒的最大陈旧时间约束。认证结果在请求生命周期内有效，因此吊销会阻止后续认证，但不会取消已完成认证的在途请求。PostgreSQL、Redis 适配器和管理 HTTP API 作为独立集成实现。
+
 ### HMAC、RBAC 与租户边界
 
 - HMAC 用于 verifier，不将它误当作请求签名或重放保护。若需要签名认证，应另定义 canonical request（method/path/body hash/timestamp/nonce）、时钟偏差和 nonce 防重放存储，不与 Bearer API Key 混为一谈。
