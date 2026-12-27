@@ -176,8 +176,10 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 		return nil, err
 	}
 
-	events, err := s.adapter.Stream(ctx, request)
+	streamCtx, cancelStream := context.WithCancel(ctx)
+	events, err := s.adapter.Stream(streamCtx, request)
 	if err != nil {
+		cancelStream()
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
@@ -187,10 +189,14 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 	normalized := make(chan chat.StreamEvent)
 	go func() {
 		defer close(normalized)
+		defer cancelStream()
 		argumentParts := make(map[string]string)
 		var lastChunk *chat.StreamChunk
+		usageSent := false
+		includeUsage := request.IncludeUsage || (request.StreamOptions != nil && request.StreamOptions.IncludeUsage)
+		doneSent := false
 		for event := range events {
-			if ctx.Err() != nil {
+			if streamCtx.Err() != nil {
 				return
 			}
 			switch event.Type {
@@ -207,6 +213,9 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 				lastChunk = chunk
 				normalized <- chat.StreamEvent{Chunk: chunk}
 			case provider.StreamEventUsage:
+				if !includeUsage || usageSent {
+					continue
+				}
 				if event.Usage == nil || !validNormalizedUsage(event.Usage) {
 					normalized <- chat.StreamEvent{Error: &CompletionError{Failure: CompletionFailureUpstreamFailure}}
 					return
@@ -227,8 +236,12 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 				} else {
 					normalized <- chat.StreamEvent{Usage: usage}
 				}
+				usageSent = true
 			case provider.StreamEventDone:
-				normalized <- chat.StreamEvent{Done: true}
+				if !doneSent {
+					normalized <- chat.StreamEvent{Done: true}
+					doneSent = true
+				}
 				return
 			case provider.StreamEventError:
 				normalized <- chat.StreamEvent{Error: classifyCompletionError(event.Error)}
@@ -237,6 +250,9 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 				normalized <- chat.StreamEvent{Error: &CompletionError{Failure: CompletionFailureUpstreamFailure}}
 				return
 			}
+		}
+		if !doneSent && streamCtx.Err() == nil {
+			normalized <- chat.StreamEvent{Done: true}
 		}
 	}()
 	return normalized, nil
