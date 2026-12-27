@@ -126,12 +126,20 @@ Go AI Gateway replicas
 所有代理层必须关闭响应缓冲和压缩变换，允许 chunk 立即转发，并将读取超时设置为高于最大允许空闲时间。以 Nginx 为例，入口 location 至少需要核对：
 
 ```nginx
+location /v1/chat/completions {
+proxy_http_version 1.1;
+proxy_set_header Connection "";
 proxy_buffering off;
+proxy_request_buffering off;
 proxy_cache off;
-proxy_read_timeout 3600s;
+gzip off;
+proxy_read_timeout 6m;
+}
 ```
 
-同时验证 Ingress/CDN/service mesh 没有重新启用缓冲、压缩或过短 idle timeout。数值应按产品最大流时长确定，而不是直接照搬示例。部署验收要测量首 chunk 延迟、chunk 间隔、心跳穿透、客户端断连后的上游取消，而非仅验证返回了 `text/event-stream`。
+`proxy_read_timeout` 是网关连续两次读取之间的空闲超时，应大于流 idle timeout（默认 30 秒）和心跳周期（默认 15 秒）。示例中的 6 分钟也高于默认 5 分钟总时长限制。其他配置下，应在总时长上限之上留出运维余量。`gzip off` 关闭该 location 的 Nginx 压缩；其他代理层也需配置等效的压缩排除规则。此路由不要启用 `proxy_ignore_headers X-Accel-Buffering`。
+
+运行 `go test ./internal/transport/http -run TestReverseProxySSE -count=1`，验证 chunk 可见性和断连取消能穿过 Go HTTP 反向代理。还需确认部署中的 Ingress/CDN/service mesh 未重新启用缓冲、压缩或过短 idle timeout。部署验收要测量首 chunk 延迟、chunk 间隔、心跳穿透、客户端断连后的上游取消，而非仅验证返回了 `text/event-stream`。
 
 ## 5. 身份、密钥与租户隔离
 
