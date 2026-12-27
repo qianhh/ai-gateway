@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -127,9 +128,16 @@ func ChatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64) gin.Ha
 }
 
 func writeStreamingChatCompletion(c *gin.Context, streamer ChatCompletionStreamer, request ChatCompletionRequest) {
-	events, err := streamer.Stream(c.Request.Context(), request)
+	writeStreamingChatCompletionWithHeartbeat(c, streamer, request, 15*time.Second)
+}
+
+func writeStreamingChatCompletionWithHeartbeat(c *gin.Context, streamer ChatCompletionStreamer, request ChatCompletionRequest, heartbeatInterval time.Duration) {
+	streamCtx, cancelStream := context.WithCancel(c.Request.Context())
+	defer cancelStream()
+
+	events, err := streamer.Stream(streamCtx, request)
 	if err != nil {
-		if c.Request.Context().Err() == nil {
+		if streamCtx.Err() == nil {
 			writeAPIError(c, err)
 		}
 		return
@@ -139,52 +147,105 @@ func writeStreamingChatCompletion(c *gin.Context, streamer ChatCompletionStreame
 	c.Header("Cache-Control", "no-cache, no-transform")
 	c.Header("X-Accel-Buffering", "no")
 	c.Status(http.StatusOK)
-	c.Writer.Flush()
+	writer := newSSEWriter(c.Writer)
+	if writer.Flush() != nil {
+		return
+	}
 
-	for event := range events {
-		if c.Request.Context().Err() != nil {
+	var heartbeatTicker *time.Ticker
+	var heartbeat <-chan time.Time
+	if heartbeatInterval > 0 {
+		heartbeatTicker = time.NewTicker(heartbeatInterval)
+		heartbeat = heartbeatTicker.C
+		defer heartbeatTicker.Stop()
+	}
+
+	for {
+		select {
+		case <-streamCtx.Done():
 			return
-		}
-		if event.Error != nil {
-			payload, marshalErr := json.Marshal(map[string]any{
-				"error": map[string]string{
-					"message": "The upstream stream failed.",
-					"type":    "server_error",
-					"code":    "upstream_error",
-				},
-			})
-			if marshalErr == nil {
-				_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
-				c.Writer.Flush()
-			}
-			return
-		}
-		if event.Done {
-			_, _ = io.WriteString(c.Writer, "data: [DONE]\n\n")
-			c.Writer.Flush()
-			return
-		}
-		if event.Chunk != nil {
-			payload, marshalErr := json.Marshal(event.Chunk)
-			if marshalErr != nil {
+		case <-heartbeat:
+			if writer.WriteComment("keep-alive") != nil {
 				return
 			}
-			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
-			c.Writer.Flush()
-		} else if event.Usage != nil {
-			payload, marshalErr := json.Marshal(map[string]any{
-				"id":      "",
-				"object":  "chat.completion.chunk",
-				"choices": []chat.StreamChoice{},
-				"usage":   event.Usage,
-			})
-			if marshalErr != nil {
+		case event, ok := <-events:
+			if !ok {
 				return
 			}
-			_, _ = fmt.Fprintf(c.Writer, "data: %s\n\n", payload)
-			c.Writer.Flush()
+			if streamCtx.Err() != nil {
+				return
+			}
+			if event.Error != nil {
+				payload, marshalErr := json.Marshal(map[string]any{
+					"error": map[string]string{
+						"message": "The upstream stream failed.",
+						"type":    "server_error",
+						"code":    "upstream_error",
+					},
+				})
+				if marshalErr == nil {
+					_ = writer.WriteData(payload)
+				}
+				return
+			}
+			if event.Done {
+				_ = writer.WriteString("data: [DONE]\n\n")
+				return
+			}
+			if event.Chunk != nil {
+				payload, marshalErr := json.Marshal(event.Chunk)
+				if marshalErr != nil {
+					return
+				}
+				if writer.WriteData(payload) != nil {
+					return
+				}
+			} else if event.Usage != nil {
+				payload, marshalErr := json.Marshal(map[string]any{
+					"id":      "",
+					"object":  "chat.completion.chunk",
+					"choices": []chat.StreamChoice{},
+					"usage":   event.Usage,
+				})
+				if marshalErr != nil {
+					return
+				}
+				if writer.WriteData(payload) != nil {
+					return
+				}
+			}
 		}
 	}
+}
+
+type sseWriter struct {
+	writer gin.ResponseWriter
+}
+
+func newSSEWriter(writer gin.ResponseWriter) *sseWriter {
+	return &sseWriter{writer: writer}
+}
+
+func (w *sseWriter) WriteString(frame string) error {
+	if _, err := io.WriteString(w.writer, frame); err != nil {
+		return err
+	}
+	return http.NewResponseController(w.writer).Flush()
+}
+
+func (w *sseWriter) WriteData(payload []byte) error {
+	if _, err := io.WriteString(w.writer, "data: "+string(payload)+"\n\n"); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+func (w *sseWriter) WriteComment(comment string) error {
+	return w.WriteString(": " + comment + "\n\n")
+}
+
+func (w *sseWriter) Flush() error {
+	return http.NewResponseController(w.writer).Flush()
 }
 
 func decodeChatCompletionRequest(body io.Reader) (ChatCompletionRequest, error) {
