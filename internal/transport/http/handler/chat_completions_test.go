@@ -196,6 +196,9 @@ func TestChatCompletionsAcceptsDocumentedInitialFields(t *testing.T) {
 	if executor.request.Model != "logical-model" || !executor.request.Stream {
 		t.Errorf("executor received request = %#v", executor.request)
 	}
+	if !executor.request.IncludeUsage {
+		t.Errorf("executor IncludeUsage = false, want true")
+	}
 }
 
 func TestChatCompletionsAcceptsJSONObjectResponseFormat(t *testing.T) {

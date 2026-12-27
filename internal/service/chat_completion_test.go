@@ -422,7 +422,11 @@ func TestChatCompletionServicePreservesEstimatedStreamUsage(t *testing.T) {
 		{Type: provider.StreamEventDone},
 	}
 
-	events, err := NewChatCompletionService(fake).Stream(context.Background(), chat.CompletionRequest{Model: "m", Stream: true})
+	events, err := NewChatCompletionService(fake).Stream(context.Background(), chat.CompletionRequest{
+		Model:        "m",
+		Stream:       true,
+		IncludeUsage: true,
+	})
 	if err != nil {
 		t.Fatalf("Stream() error = %v", err)
 	}
@@ -443,6 +447,125 @@ func TestChatCompletionServicePreservesEstimatedStreamUsage(t *testing.T) {
 		}
 	}
 	t.Fatal("stream did not emit usage")
+}
+
+func TestChatCompletionServiceNormalizesStreamTerminalEvents(t *testing.T) {
+	validUsage := &provider.Usage{
+		PromptTokens: 3, CompletionTokens: 2, TotalTokens: 5,
+		Source: chat.UsageSourceProviderReported,
+	}
+	validChunk := &provider.StreamChunk{
+		ID: "chatcmpl-stream", Object: "chat.completion.chunk", Model: "m",
+		Choices: []provider.StreamChoice{{
+			Index: 0,
+			Delta: provider.Message{Role: "assistant", Content: json.RawMessage(`"hello"`)},
+		}},
+	}
+
+	tests := []struct {
+		name      string
+		events    []provider.StreamEvent
+		include   bool
+		wantUsage int
+		wantDone  int
+		wantError bool
+	}{
+		{
+			name: "completion and usage",
+			events: []provider.StreamEvent{
+				{Type: provider.StreamEventChunk, Chunk: validChunk},
+				{Type: provider.StreamEventUsage, Usage: validUsage},
+				{Type: provider.StreamEventDone},
+			},
+			include:   true,
+			wantUsage: 1,
+			wantDone:  1,
+		},
+		{
+			name: "usage omitted when not requested",
+			events: []provider.StreamEvent{
+				{Type: provider.StreamEventChunk, Chunk: validChunk},
+				{Type: provider.StreamEventUsage, Usage: validUsage},
+				{Type: provider.StreamEventDone},
+			},
+			wantDone: 1,
+		},
+		{
+			name: "duplicate usage and terminal markers",
+			events: []provider.StreamEvent{
+				{Type: provider.StreamEventChunk, Chunk: validChunk},
+				{Type: provider.StreamEventUsage, Usage: validUsage},
+				{Type: provider.StreamEventUsage, Usage: validUsage},
+				{Type: provider.StreamEventDone},
+				{Type: provider.StreamEventDone},
+			},
+			include:   true,
+			wantUsage: 1,
+			wantDone:  1,
+		},
+		{
+			name: "clean close synthesizes done",
+			events: []provider.StreamEvent{
+				{Type: provider.StreamEventChunk, Chunk: validChunk},
+			},
+			wantDone: 1,
+		},
+		{
+			name: "provider error has no done",
+			events: []provider.StreamEvent{
+				{Type: provider.StreamEventChunk, Chunk: validChunk},
+				{Type: provider.StreamEventError, Error: provider.NewProviderError(provider.FailureUnavailable, provider.ExecutionExecuted, nil)},
+			},
+			wantError: true,
+		},
+		{
+			name: "malformed chunk has no done",
+			events: []provider.StreamEvent{
+				{Type: provider.StreamEventChunk},
+			},
+			wantError: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			fake := provider.NewFakeAdapter(provider.FakeSuccess)
+			fake.StreamEvents = tt.events
+			events, err := NewChatCompletionService(fake).Stream(context.Background(), chat.CompletionRequest{
+				Model: "m", Stream: true, IncludeUsage: tt.include,
+			})
+			if err != nil {
+				t.Fatalf("Stream() error = %v", err)
+			}
+
+			usageCount := 0
+			doneCount := 0
+			errorCount := 0
+			for event := range events {
+				if event.Error != nil {
+					errorCount++
+				}
+				if event.Done {
+					doneCount++
+				}
+				if event.Chunk != nil && event.Chunk.Usage != nil {
+					usageCount++
+				}
+				if event.Usage != nil {
+					usageCount++
+				}
+			}
+			if usageCount != tt.wantUsage {
+				t.Errorf("usage count = %d, want %d", usageCount, tt.wantUsage)
+			}
+			if doneCount != tt.wantDone {
+				t.Errorf("done count = %d, want %d", doneCount, tt.wantDone)
+			}
+			if (errorCount > 0) != tt.wantError {
+				t.Errorf("error count = %d, wantError = %v", errorCount, tt.wantError)
+			}
+		})
+	}
 }
 
 func TestChatCompletionServiceNormalizesToolCallsAndFinishReasons(t *testing.T) {

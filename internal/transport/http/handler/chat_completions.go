@@ -205,6 +205,7 @@ func decodeChatCompletionRequest(body io.Reader) (ChatCompletionRequest, error) 
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return request, NewAPIError(ErrorInvalidJSON, "", "")
 	}
+	request.IncludeUsage = request.StreamOptions != nil && request.StreamOptions.IncludeUsage
 	return request, nil
 }
 
