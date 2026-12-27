@@ -21,28 +21,34 @@ import (
 const maxCacheTTL = 30 * time.Second
 
 var (
-	ErrInvalidKey  = errors.New("invalid API key")
+	// ErrInvalidKey indicates that a key is malformed, expired, revoked, or has an invalid verifier.
+	ErrInvalidKey = errors.New("invalid API key")
+	// ErrUnavailable indicates that the authoritative API key store could not complete an operation.
 	ErrUnavailable = errors.New("API key store unavailable")
 )
 
 // Record contains persisted key metadata and a verifier, never the plaintext secret.
 type Record struct {
-	ID          string
-	TenantID    string
-	Verifier    [sha256.Size]byte
+	ID       string
+	TenantID string
+	// Verifier stores the HMAC-SHA-256 digest; the plaintext key secret is never persisted.
+	Verifier [sha256.Size]byte
+	// Status records whether the key is active, rotated, or revoked.
 	Status      string
 	ModelScopes []string
 	ExpiresAt   time.Time
-	ValidUntil  time.Time
-	CreatedAt   time.Time
-	RotatedAt   time.Time
-	RevokedAt   time.Time
+	// ValidUntil is the rotation overlap deadline; zero means there is no overlap deadline.
+	ValidUntil time.Time
+	CreatedAt  time.Time
+	RotatedAt  time.Time
+	RevokedAt  time.Time
 }
 
 // KeyMetadata is the non-secret information returned after key issuance or rotation.
 type KeyMetadata struct {
-	ID          string
-	TenantID    string
+	ID       string
+	TenantID string
+	// Status records whether the key is active, rotated, or revoked.
 	Status      string
 	ModelScopes []string
 	ExpiresAt   time.Time
@@ -54,9 +60,13 @@ type KeyMetadata struct {
 // Store is the authoritative API key metadata store. Rotate must atomically create
 // the replacement and set the old key's overlap deadline.
 type Store interface {
+	// Create persists a newly issued key record.
 	Create(context.Context, Record) error
+	// Rotate atomically sets the old key's overlap deadline and creates its replacement.
 	Rotate(context.Context, string, time.Time, Record) error
+	// Revoke marks the identified key as revoked at the supplied time.
 	Revoke(context.Context, string, time.Time) error
+	// Get loads the key record for authentication or lifecycle operations.
 	Get(context.Context, string) (Record, error)
 }
 

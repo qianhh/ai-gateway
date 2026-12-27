@@ -39,8 +39,11 @@ const (
 
 // APIError carries a stable code and safe parameter name for an API response.
 type APIError struct {
-	Code       APIErrorCode
-	Param      string
+	// Code is the stable machine-readable error identifier.
+	Code APIErrorCode
+	// Param is the safe request parameter name associated with the error, when applicable.
+	Param string
+	// RetryAfter is an optional provider retry hint forwarded in the response header.
 	RetryAfter string
 }
 
@@ -49,6 +52,7 @@ func NewAPIError(code APIErrorCode, param, retryAfter string) *APIError {
 	return &APIError{Code: code, Param: param, RetryAfter: retryAfter}
 }
 
+// Error returns the stable API error code as its error string.
 func (e *APIError) Error() string {
 	if e == nil {
 		return ""

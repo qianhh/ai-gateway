@@ -12,7 +12,9 @@ import (
 
 // HealthState provides the readiness information exposed by the health routes.
 type HealthState interface {
+	// IsReady reports whether the server and its registered dependencies can accept traffic.
 	IsReady() bool
+	// SetReady updates the server's readiness state.
 	SetReady(bool)
 }
 

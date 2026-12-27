@@ -15,11 +15,13 @@ type ScopedModel struct {
 
 // ModelCatalog provides tenant-associated logical models.
 type ModelCatalog interface {
+	// List returns the catalog entries available to tenant scoping.
 	List(context.Context) ([]ScopedModel, error)
 }
 
 // ModelListLister returns a model list for an authenticated principal.
 type ModelListLister interface {
+	// List returns the logical models visible to the authenticated principal.
 	List(context.Context, chat.Principal) (chat.ModelList, error)
 }
 

@@ -13,11 +13,13 @@ import (
 
 // APIKeyAuthenticator resolves a Bearer API key to an authenticated principal.
 type APIKeyAuthenticator interface {
+	// Authenticate resolves a credential to its tenant, key ID, and model scopes.
 	Authenticate(context.Context, string) (chat.Principal, error)
 }
 
 // ModelLister lists logical models visible to an authenticated principal.
 type ModelLister interface {
+	// List returns the models visible to the supplied authenticated principal.
 	List(context.Context, chat.Principal) (chat.ModelList, error)
 }
 
