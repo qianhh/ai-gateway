@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	"github.com/qianhh/ai-gateway/internal/authz"
 	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
@@ -45,6 +46,9 @@ func (s *ModelListService) List(ctx context.Context, principal chat.Principal) (
 		strings.TrimSpace(principal.TenantID) == "" ||
 		strings.TrimSpace(principal.KeyID) == "" {
 		return result, nil
+	}
+	if err := authz.Authorize(principal.Roles, authz.ActionInvokeModel); err != nil {
+		return result, err
 	}
 
 	scoped, err := s.catalog.List(ctx)

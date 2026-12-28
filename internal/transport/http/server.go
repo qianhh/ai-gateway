@@ -37,15 +37,20 @@ func NewServerWithConfig(cfg config.Config, executors ...handler.ChatCompletionE
 	if len(executors) > 0 {
 		executor = executors[0]
 	}
-	return newServerWithModels(cfg, executor, nil, nil)
+	return newServerWithModels(cfg, executor, nil, nil, nil, nil)
 }
 
 // NewServerWithServices creates a server with chat, API-key authentication, and model-list services.
 func NewServerWithServices(cfg config.Config, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *Server {
-	return newServerWithModels(cfg, executor, authenticator, lister)
+	return newServerWithModels(cfg, executor, authenticator, lister, nil, nil)
 }
 
-func newServerWithModels(cfg config.Config, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *Server {
+// NewServerWithAdminServices creates a server with data-plane and independently authenticated key management services.
+func NewServerWithAdminServices(cfg config.Config, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister, adminAuthenticator handler.AdminAuthenticator, keyManager handler.AdminKeyManager) *Server {
+	return newServerWithModels(cfg, executor, authenticator, lister, adminAuthenticator, keyManager)
+}
+
+func newServerWithModels(cfg config.Config, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister, adminAuthenticator handler.AdminAuthenticator, keyManager handler.AdminKeyManager) *Server {
 	s := &Server{}
 	upstreamConnectTimeout := cfg.UpstreamConnectTimeout
 	if upstreamConnectTimeout == 0 {
@@ -71,7 +76,7 @@ func newServerWithModels(cfg config.Config, executor handler.ChatCompletionExecu
 	if maxConcurrentStreams == 0 {
 		maxConcurrentStreams = config.DefaultMaxConcurrentStreams
 	}
-	s.engine = newRouterWithStreamLimits(s, cfg.MaxRequestBodyBytes, executor, authenticator, lister, handler.StreamLimits{
+	s.engine = newRouterWithStreamLimits(s, cfg.MaxRequestBodyBytes, executor, authenticator, lister, adminAuthenticator, keyManager, handler.StreamLimits{
 		UpstreamConnectTimeout: upstreamConnectTimeout,
 		FirstByteTimeout:       streamFirstByteTimeout,
 		IdleTimeout:            streamIdleTimeout,

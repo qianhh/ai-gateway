@@ -181,10 +181,12 @@ func chatCompletions(executor ChatCompletionExecutor, maxBodyBytes int64, limits
 				writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
 				return
 			}
-			if _, err := AuthenticateBearer(c, authenticator); err != nil {
+			principal, err := AuthenticateBearer(c, authenticator)
+			if err != nil {
 				writeAPIError(c, err)
 				return
 			}
+			request.Principal = principal
 		}
 		if executor == nil {
 			writeAPIError(c, NewAPIError(ErrorUpstreamUnavailable, "", ""))

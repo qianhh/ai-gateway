@@ -27,7 +27,7 @@ func newRouter(state HealthState, maxRequestBodyBytes int64, executor handler.Ch
 	return newRouterWithModels(state, maxRequestBodyBytes, executor, nil, nil)
 }
 
-func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister, limits handler.StreamLimits) *gin.Engine {
+func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister, adminAuthenticator handler.AdminAuthenticator, keyManager handler.AdminKeyManager, limits handler.StreamLimits) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
@@ -37,6 +37,10 @@ func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, exe
 	router.GET("/readyz", handler.Readiness(state))
 	router.POST("/v1/chat/completions", handler.ChatCompletionsWithAuthAndStreamLimits(executor, maxRequestBodyBytes, authenticator, limits))
 	router.GET("/v1/models", handler.Models(authenticator, lister))
+	router.POST("/admin/v1/keys", handler.AdminCreateKey(adminAuthenticator, keyManager))
+	router.GET("/admin/v1/keys/:key_id", handler.AdminGetKey(adminAuthenticator, keyManager))
+	router.POST("/admin/v1/keys/:key_id/rotate", handler.AdminRotateKey(adminAuthenticator, keyManager))
+	router.DELETE("/admin/v1/keys/:key_id", handler.AdminRevokeKey(adminAuthenticator, keyManager))
 	return router
 }
 
@@ -46,7 +50,7 @@ func NewRouterWithModels(state HealthState, executor handler.ChatCompletionExecu
 }
 
 func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
-	return newRouterWithStreamLimits(state, maxRequestBodyBytes, executor, authenticator, lister, handler.StreamLimits{
+	return newRouterWithStreamLimits(state, maxRequestBodyBytes, executor, authenticator, lister, nil, nil, handler.StreamLimits{
 		UpstreamConnectTimeout: config.DefaultUpstreamConnectTimeout,
 		FirstByteTimeout:       config.DefaultStreamFirstByteTimeout,
 		IdleTimeout:            config.DefaultStreamIdleTimeout,

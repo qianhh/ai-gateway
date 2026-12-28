@@ -6,6 +6,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
 type apiKeyStoreStub struct {
@@ -23,7 +25,7 @@ func TestAPIKeyAuthServiceAuthenticate(t *testing.T) {
 	revoked := now.Add(-time.Minute)
 	base := APIKeyRecord{
 		ID: "key-a", TenantID: "tenant-a", Verifier: apiKeyVerifier([]byte("pepper"), "secret-a"),
-		ModelScopes: []string{"model-a"}, ExpiresAt: expires,
+		Roles: []chat.Role{chat.RoleModelOperator}, ModelScopes: []string{"model-a"}, ExpiresAt: expires,
 	}
 	tests := []struct {
 		name   string
@@ -50,7 +52,7 @@ func TestAPIKeyAuthServiceAuthenticate(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Authenticate() error = %v", err)
 				}
-				if principal.TenantID != "tenant-a" || principal.KeyID != "key-a" || len(principal.ModelScopes) != 1 {
+				if principal.TenantID != "tenant-a" || principal.KeyID != "key-a" || len(principal.Roles) != 1 || len(principal.ModelScopes) != 1 {
 					t.Fatalf("principal = %#v", principal)
 				}
 				return
