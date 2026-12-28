@@ -59,13 +59,14 @@ type ChatCompletionService struct {
 	authorizer ModelAuthorizer
 }
 
-// NewChatCompletionService creates a service backed by the given provider adapter and optional authorizer.
-func NewChatCompletionService(adapter provider.Adapter, authorizers ...ModelAuthorizer) *ChatCompletionService {
-	service := &ChatCompletionService{adapter: adapter}
-	if len(authorizers) > 0 {
-		service.authorizer = authorizers[0]
-	}
-	return service
+// NewChatCompletionService creates a service backed by the given provider adapter.
+func NewChatCompletionService(adapter provider.Adapter) *ChatCompletionService {
+	return &ChatCompletionService{adapter: adapter}
+}
+
+// NewChatCompletionServiceWithAuthorizer creates a service that authorizes requests before provider invocation.
+func NewChatCompletionServiceWithAuthorizer(adapter provider.Adapter, authorizer ModelAuthorizer) *ChatCompletionService {
+	return &ChatCompletionService{adapter: adapter, authorizer: authorizer}
 }
 
 type completionResponse struct {

@@ -44,7 +44,7 @@ func TestScopedModelAuthorizerChecksTenantAndScope(t *testing.T) {
 
 func TestChatCompletionAuthorizationRunsBeforeProvider(t *testing.T) {
 	fake := &recordingAdapter{Adapter: provider.NewFakeAdapter(provider.FakeSuccess)}
-	service := NewChatCompletionService(fake, NewScopedModelAuthorizer(&testModelCatalog{models: []ScopedModel{
+	service := NewChatCompletionServiceWithAuthorizer(fake, NewScopedModelAuthorizer(&testModelCatalog{models: []ScopedModel{
 		{TenantID: "tenant-a", Model: chat.Model{ID: "model-a"}},
 	}}))
 	request := chat.CompletionRequest{

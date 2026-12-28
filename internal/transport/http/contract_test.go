@@ -149,7 +149,7 @@ func TestOpenAIContractTextToolsJSONAndUsage(t *testing.T) {
 				tt.setup(fake)
 			}
 
-			s := newContractServer(service.NewChatCompletionService(fake, service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
+			s := newContractServer(service.NewChatCompletionServiceWithAuthorizer(fake, service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
 			recorder := performContractRequest(s, http.MethodPost, "/v1/chat/completions", request)
 
 			if recorder.Code != http.StatusOK {
@@ -199,7 +199,7 @@ func TestOpenAIContractStreaming(t *testing.T) {
 		{Type: provider.StreamEventDone},
 	}
 
-	s := newContractServer(service.NewChatCompletionService(fake, service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
+	s := newContractServer(service.NewChatCompletionServiceWithAuthorizer(fake, service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
 	recorder := performContractRequest(s, http.MethodPost, "/v1/chat/completions", request)
 
 	if recorder.Code != http.StatusOK {
@@ -219,7 +219,7 @@ func TestOpenAIContractStreaming(t *testing.T) {
 func TestOpenAIContractModels(t *testing.T) {
 	fixture := loadContractFixture(t, "models.json")
 	expected := fixture["expected"].(map[string]any)
-	s := newContractServer(service.NewChatCompletionService(provider.NewFakeAdapter(provider.FakeSuccess), service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
+	s := newContractServer(service.NewChatCompletionServiceWithAuthorizer(provider.NewFakeAdapter(provider.FakeSuccess), service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
 	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer contract-key")
 	recorder := httptest.NewRecorder()
@@ -243,7 +243,7 @@ func TestOpenAIContractModels(t *testing.T) {
 
 func TestOpenAIContractUnsupportedFieldsAndErrorEnvelopes(t *testing.T) {
 	fixture := loadContractFixture(t, "errors.json")
-	s := newContractServer(service.NewChatCompletionService(provider.NewFakeAdapter(provider.FakeSuccess), service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
+	s := newContractServer(service.NewChatCompletionServiceWithAuthorizer(provider.NewFakeAdapter(provider.FakeSuccess), service.NewScopedModelAuthorizer(contractModelCatalog{})), contractAuthenticator{}, contractModelLister{})
 
 	for _, name := range []string{"unsupported_multimodal", "unsupported_top_level_field", "missing_model"} {
 		t.Run(name, func(t *testing.T) {
