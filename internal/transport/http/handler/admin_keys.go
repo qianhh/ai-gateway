@@ -1,0 +1,186 @@
+package handler
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/qianhh/ai-gateway/internal/auth"
+	"github.com/qianhh/ai-gateway/internal/authz"
+	"github.com/qianhh/ai-gateway/internal/chat"
+	"github.com/qianhh/ai-gateway/internal/service"
+)
+
+// AdminAuthenticator resolves an administrator credential that is distinct from data-plane API keys.
+type AdminAuthenticator interface {
+	// AuthenticateAdmin resolves a control-plane credential to an administrator principal.
+	AuthenticateAdmin(context.Context, string) (authz.AdminPrincipal, error)
+}
+
+// AdminKeyManager executes tenant-scoped API key lifecycle operations.
+type AdminKeyManager interface {
+	// Issue creates a key for the administrator's tenant.
+	Issue(context.Context, authz.AdminPrincipal, []chat.Role, []string, time.Time) (string, auth.KeyMetadata, error)
+	// Get returns key metadata for the administrator's tenant.
+	Get(context.Context, authz.AdminPrincipal, string) (auth.KeyMetadata, error)
+	// Rotate replaces a key in the administrator's tenant.
+	Rotate(context.Context, authz.AdminPrincipal, string, time.Duration) (string, auth.KeyMetadata, error)
+	// Revoke revokes a key in the administrator's tenant.
+	Revoke(context.Context, authz.AdminPrincipal, string) error
+}
+
+type createAdminKeyRequest struct {
+	// Roles assigns model invocation permissions to the issued key.
+	Roles []chat.Role `json:"roles"`
+	// ModelScopes limits the issued key to these logical model IDs.
+	ModelScopes []string `json:"model_scopes"`
+	// ExpiresAt optionally sets the key expiration time.
+	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+}
+
+type rotateAdminKeyRequest struct {
+	// OverlapSeconds controls how long the old key remains valid after rotation.
+	OverlapSeconds int64 `json:"overlap_seconds"`
+}
+
+// AdminCreateKey returns the control-plane endpoint that issues an API key.
+func AdminCreateKey(authenticator AdminAuthenticator, manager AdminKeyManager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		admin, ok := authorizeAdminKeyRequest(c, authenticator, manager)
+		if !ok {
+			return
+		}
+		var request createAdminKeyRequest
+		if err := c.ShouldBindJSON(&request); err != nil {
+			writeAPIError(c, NewAPIError(ErrorInvalidJSON, "", ""))
+			return
+		}
+		var expiresAt time.Time
+		if request.ExpiresAt != nil {
+			expiresAt = *request.ExpiresAt
+		}
+		key, metadata, err := manager.Issue(c.Request.Context(), admin, request.Roles, request.ModelScopes, expiresAt)
+		if err != nil {
+			writeAdminKeyError(c, err)
+			return
+		}
+		c.JSON(http.StatusCreated, gin.H{"key": key, "metadata": metadata})
+	}
+}
+
+// AdminGetKey returns the control-plane endpoint that reads API key metadata.
+func AdminGetKey(authenticator AdminAuthenticator, manager AdminKeyManager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		admin, ok := authorizeAdminKeyRequest(c, authenticator, manager)
+		if !ok {
+			return
+		}
+		keyID := strings.TrimSpace(c.Param("key_id"))
+		if keyID == "" {
+			writeAPIError(c, NewAPIError(ErrorInvalidParameter, "key_id", ""))
+			return
+		}
+		metadata, err := manager.Get(c.Request.Context(), admin, keyID)
+		if err != nil {
+			writeAdminKeyError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, metadata)
+	}
+}
+
+// AdminRotateKey returns the control-plane endpoint that rotates an API key.
+func AdminRotateKey(authenticator AdminAuthenticator, manager AdminKeyManager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		admin, ok := authorizeAdminKeyRequest(c, authenticator, manager)
+		if !ok {
+			return
+		}
+		keyID := strings.TrimSpace(c.Param("key_id"))
+		if keyID == "" {
+			writeAPIError(c, NewAPIError(ErrorInvalidParameter, "key_id", ""))
+			return
+		}
+		var request rotateAdminKeyRequest
+		if err := c.ShouldBindJSON(&request); err != nil {
+			writeAPIError(c, NewAPIError(ErrorInvalidJSON, "", ""))
+			return
+		}
+		if request.OverlapSeconds < 0 {
+			writeAPIError(c, NewAPIError(ErrorInvalidParameter, "overlap_seconds", ""))
+			return
+		}
+		key, metadata, err := manager.Rotate(c.Request.Context(), admin, keyID, time.Duration(request.OverlapSeconds)*time.Second)
+		if err != nil {
+			writeAdminKeyError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"key": key, "metadata": metadata})
+	}
+}
+
+// AdminRevokeKey returns the control-plane endpoint that revokes an API key.
+func AdminRevokeKey(authenticator AdminAuthenticator, manager AdminKeyManager) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		admin, ok := authorizeAdminKeyRequest(c, authenticator, manager)
+		if !ok {
+			return
+		}
+		keyID := strings.TrimSpace(c.Param("key_id"))
+		if keyID == "" {
+			writeAPIError(c, NewAPIError(ErrorInvalidParameter, "key_id", ""))
+			return
+		}
+		if err := manager.Revoke(c.Request.Context(), admin, keyID); err != nil {
+			writeAdminKeyError(c, err)
+			return
+		}
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func authorizeAdminKeyRequest(c *gin.Context, authenticator AdminAuthenticator, manager AdminKeyManager) (authz.AdminPrincipal, bool) {
+	admin, apiErr := authenticateAdmin(c, authenticator)
+	if apiErr != nil {
+		writeAPIError(c, apiErr)
+		return authz.AdminPrincipal{}, false
+	}
+	if manager == nil {
+		writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
+		return authz.AdminPrincipal{}, false
+	}
+	return admin, true
+}
+
+func authenticateAdmin(c *gin.Context, authenticator AdminAuthenticator) (authz.AdminPrincipal, *APIError) {
+	authorization := strings.TrimSpace(c.GetHeader("Authorization"))
+	parts := strings.Fields(authorization)
+	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
+		return authz.AdminPrincipal{}, NewAPIError(ErrorMissingAdminCredentials, "", "")
+	}
+	if authenticator == nil {
+		return authz.AdminPrincipal{}, NewAPIError(ErrorDependencyUnavailable, "", "")
+	}
+	principal, err := authenticator.AuthenticateAdmin(c.Request.Context(), parts[1])
+	if err != nil || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.TenantID) == "" {
+		return authz.AdminPrincipal{}, NewAPIError(ErrorInvalidAdminCredentials, "", "")
+	}
+	return principal, nil
+}
+
+func writeAdminKeyError(c *gin.Context, err error) {
+	switch {
+	case errors.Is(err, authz.ErrPermissionDenied):
+		writeAPIError(c, NewAPIError(ErrorPermissionDenied, "", ""))
+	case service.IsKeyNotFound(err):
+		writeAPIError(c, NewAPIError(ErrorKeyNotFound, "", ""))
+	case errors.Is(err, auth.ErrUnavailable):
+		writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
+	default:
+		writeAPIError(c, NewAPIError(ErrorInvalidParameter, "", ""))
+	}
+}

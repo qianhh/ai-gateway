@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/qianhh/ai-gateway/internal/authz"
 	"github.com/qianhh/ai-gateway/internal/service"
 )
 
@@ -24,8 +25,11 @@ const (
 	ErrorRequestTooLarge          APIErrorCode = "request_too_large"
 	ErrorMissingAPIKey            APIErrorCode = "missing_api_key"
 	ErrorInvalidAPIKey            APIErrorCode = "invalid_api_key"
+	ErrorMissingAdminCredentials  APIErrorCode = "missing_admin_credentials"
+	ErrorInvalidAdminCredentials  APIErrorCode = "invalid_admin_credentials"
 	ErrorPermissionDenied         APIErrorCode = "permission_denied"
 	ErrorModelNotFound            APIErrorCode = "model_not_found"
+	ErrorKeyNotFound              APIErrorCode = "key_not_found"
 	ErrorTenantRPMExceeded        APIErrorCode = "tenant_rpm_exceeded"
 	ErrorTenantTPMExceeded        APIErrorCode = "tenant_tpm_exceeded"
 	ErrorTenantHardQuotaExceeded  APIErrorCode = "tenant_hard_quota_exceeded"
@@ -75,8 +79,11 @@ var errorMappings = map[APIErrorCode]errorMapping{
 	ErrorRequestTooLarge:          {http.StatusRequestEntityTooLarge, "invalid_request_error", "The request body exceeds the configured size limit."},
 	ErrorMissingAPIKey:            {http.StatusUnauthorized, "authentication_error", "A valid API key is required."},
 	ErrorInvalidAPIKey:            {http.StatusUnauthorized, "authentication_error", "The API key is invalid."},
+	ErrorMissingAdminCredentials:  {http.StatusUnauthorized, "authentication_error", "A valid administrator credential is required."},
+	ErrorInvalidAdminCredentials:  {http.StatusUnauthorized, "authentication_error", "The administrator credential is invalid."},
 	ErrorPermissionDenied:         {http.StatusForbidden, "permission_error", "The request is not authorized."},
 	ErrorModelNotFound:            {http.StatusNotFound, "invalid_request_error", "The requested model is not available."},
+	ErrorKeyNotFound:              {http.StatusNotFound, "invalid_request_error", "The requested key is not available."},
 	ErrorTenantRPMExceeded:        {http.StatusTooManyRequests, "rate_limit_error", "The tenant request rate limit has been exceeded."},
 	ErrorTenantTPMExceeded:        {http.StatusTooManyRequests, "rate_limit_error", "The tenant token rate limit has been exceeded."},
 	ErrorTenantHardQuotaExceeded:  {http.StatusTooManyRequests, "rate_limit_error", "The tenant quota has been exceeded."},
@@ -114,6 +121,12 @@ func writeAPIError(c *gin.Context, err error) {
 				code = ErrorUnsupportedParameter
 			}
 			apiErr = NewAPIError(code, "", completionErr.RetryAfter)
+		} else if errors.Is(err, authz.ErrPermissionDenied) {
+			apiErr = NewAPIError(ErrorPermissionDenied, "", "")
+		} else if errors.Is(err, authz.ErrModelUnavailable) {
+			apiErr = NewAPIError(ErrorModelNotFound, "", "")
+		} else if errors.Is(err, service.ErrModelAuthorizationUnavailable) {
+			apiErr = NewAPIError(ErrorDependencyUnavailable, "", "")
 		} else if errors.Is(err, context.DeadlineExceeded) {
 			apiErr = NewAPIError(ErrorUpstreamTimeout, "", "")
 		} else {

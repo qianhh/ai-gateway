@@ -17,10 +17,15 @@ var ErrInvalidAPIKey = errors.New("invalid API key")
 
 // APIKeyRecord contains the non-secret metadata needed to authenticate a key.
 type APIKeyRecord struct {
-	ID       string
+	// ID is the public non-secret key identifier.
+	ID string
+	// TenantID identifies the owner of the key.
 	TenantID string
 	// Verifier is the stored HMAC-SHA-256 digest of the credential secret.
-	Verifier    []byte
+	Verifier []byte
+	// Roles lists the permissions assigned to this API key.
+	Roles []chat.Role
+	// ModelScopes lists the logical models this API key may invoke.
 	ModelScopes []string
 	ExpiresAt   time.Time
 	RevokedAt   *time.Time
@@ -68,7 +73,7 @@ func (s *APIKeyAuthService) Authenticate(ctx context.Context, credential string)
 	if (!record.ExpiresAt.IsZero() && !now.Before(record.ExpiresAt)) || record.RevokedAt != nil {
 		return chat.Principal{}, ErrInvalidAPIKey
 	}
-	return chat.Principal{TenantID: record.TenantID, KeyID: record.ID, ModelScopes: append([]string(nil), record.ModelScopes...)}, nil
+	return chat.Principal{TenantID: record.TenantID, KeyID: record.ID, Roles: append([]chat.Role(nil), record.Roles...), ModelScopes: append([]string(nil), record.ModelScopes...)}, nil
 }
 
 // apiKeyVerifier computes HMAC-SHA-256 over the secret using the external pepper.

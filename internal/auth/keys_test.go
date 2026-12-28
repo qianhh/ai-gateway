@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
 type memoryStore struct {
@@ -102,6 +104,43 @@ func TestIssueStoresOnlyVerifierAndAuthenticates(t *testing.T) {
 	}
 	if _, err := service.Authenticate(context.Background(), key+"x"); !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("Authenticate() with incorrect secret error = %v, want ErrInvalidKey", err)
+	}
+}
+
+func TestIssueWithRolesPersistsAndAuthenticatesRoles(t *testing.T) {
+	service, store, _ := newTestService(t)
+	roles := []chat.Role{chat.RoleModelOperator}
+	key, metadata, err := service.IssueWithRoles(context.Background(), "tenant-a", roles, []string{"model-a"}, time.Time{})
+	if err != nil {
+		t.Fatalf("IssueWithRoles() error = %v", err)
+	}
+	roles[0] = chat.RoleUsageReader
+	if metadata.Roles[0] != chat.RoleModelOperator || store.records[metadata.ID].Roles[0] != chat.RoleModelOperator {
+		t.Fatalf("roles were not copied when issuing key: metadata=%v record=%v", metadata.Roles, store.records[metadata.ID].Roles)
+	}
+	principal, err := service.Authenticate(context.Background(), key)
+	if err != nil {
+		t.Fatalf("Authenticate() error = %v", err)
+	}
+	if len(principal.Roles) != 1 || principal.Roles[0] != chat.RoleModelOperator {
+		t.Fatalf("principal roles = %v, want model_operator", principal.Roles)
+	}
+}
+
+func TestTenantScopedKeyOperationsHideForeignKeys(t *testing.T) {
+	service, _, _ := newTestService(t)
+	_, metadata, err := service.Issue(context.Background(), "tenant-a", []string{"model-a"}, time.Time{})
+	if err != nil {
+		t.Fatalf("Issue() error = %v", err)
+	}
+	if _, err := service.GetForTenant(context.Background(), "tenant-b", metadata.ID); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("GetForTenant() error = %v, want ErrInvalidKey", err)
+	}
+	if _, _, err := service.RotateForTenant(context.Background(), "tenant-b", metadata.ID, time.Second); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("RotateForTenant() error = %v, want ErrInvalidKey", err)
+	}
+	if err := service.RevokeForTenant(context.Background(), "tenant-b", metadata.ID); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("RevokeForTenant() error = %v, want ErrInvalidKey", err)
 	}
 }
 

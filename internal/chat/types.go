@@ -19,34 +19,72 @@ type ModelList struct {
 
 // Principal identifies the tenant and API key resolved by authentication.
 type Principal struct {
+	// TenantID identifies the tenant that owns the credential.
 	TenantID string
-	KeyID    string
+	// KeyID identifies the authenticated API key.
+	KeyID string
+	// Roles lists the authorization roles assigned to this credential.
+	Roles []Role
 	// ModelScopes lists the logical model IDs this credential may access.
 	ModelScopes []string
 }
 
+// Role identifies a tenant-scoped authorization role.
+type Role string
+
+const (
+	// RoleTenantAdmin grants tenant-wide administrative permissions.
+	RoleTenantAdmin Role = "tenant_admin"
+	// RoleKeyManager grants API key management permissions.
+	RoleKeyManager Role = "key_manager"
+	// RoleModelOperator grants model configuration and invocation permissions.
+	RoleModelOperator Role = "model_operator"
+	// RoleUsageReader grants usage-reading permissions.
+	RoleUsageReader Role = "usage_reader"
+)
+
 // CompletionRequest contains normalized chat completion inputs.
 type CompletionRequest struct {
 	// RequestID is assigned by the gateway and is not part of the provider request body.
-	RequestID           string             `json:"-"`
-	Model               string             `json:"model"`
-	Messages            []Message          `json:"messages"`
-	Stream              bool               `json:"stream"`
-	Temperature         *float64           `json:"temperature,omitempty"`
-	TopP                *float64           `json:"top_p,omitempty"`
-	N                   *int               `json:"n,omitempty"`
-	Stop                json.RawMessage    `json:"stop,omitempty"`
-	MaxTokens           *int               `json:"max_tokens,omitempty"`
-	MaxCompletionTokens *int               `json:"max_completion_tokens,omitempty"`
-	PresencePenalty     *float64           `json:"presence_penalty,omitempty"`
-	FrequencyPenalty    *float64           `json:"frequency_penalty,omitempty"`
-	LogitBias           map[string]float64 `json:"logit_bias,omitempty"`
-	User                string             `json:"user,omitempty"`
-	Tools               []Tool             `json:"tools,omitempty"`
-	ToolChoice          json.RawMessage    `json:"tool_choice,omitempty"`
-	ParallelToolCalls   *bool              `json:"parallel_tool_calls,omitempty"`
-	ResponseFormat      *ResponseFormat    `json:"response_format,omitempty"`
-	StreamOptions       *StreamOptions     `json:"stream_options,omitempty"`
+	RequestID string `json:"-"`
+	// Principal is assigned by the gateway after bearer authentication.
+	Principal Principal `json:"-"`
+	// Model is the requested logical model ID.
+	Model string `json:"model"`
+	// Messages contains the conversation input.
+	Messages []Message `json:"messages"`
+	// Stream requests a server-sent event response when true.
+	Stream bool `json:"stream"`
+	// Temperature controls sampling randomness when supported.
+	Temperature *float64 `json:"temperature,omitempty"`
+	// TopP controls nucleus sampling when supported.
+	TopP *float64 `json:"top_p,omitempty"`
+	// N sets the number of completion choices.
+	N *int `json:"n,omitempty"`
+	// Stop contains one stop sequence or a list of stop sequences.
+	Stop json.RawMessage `json:"stop,omitempty"`
+	// MaxTokens sets the legacy maximum output token count.
+	MaxTokens *int `json:"max_tokens,omitempty"`
+	// MaxCompletionTokens sets the maximum output token count.
+	MaxCompletionTokens *int `json:"max_completion_tokens,omitempty"`
+	// PresencePenalty adjusts output based on token presence.
+	PresencePenalty *float64 `json:"presence_penalty,omitempty"`
+	// FrequencyPenalty adjusts output based on token frequency.
+	FrequencyPenalty *float64 `json:"frequency_penalty,omitempty"`
+	// LogitBias adjusts the likelihood of selected token IDs.
+	LogitBias map[string]float64 `json:"logit_bias,omitempty"`
+	// User contains an optional end-user identifier for provider attribution.
+	User string `json:"user,omitempty"`
+	// Tools contains function tools available to the model.
+	Tools []Tool `json:"tools,omitempty"`
+	// ToolChoice selects automatic, required, or named tool usage.
+	ToolChoice json.RawMessage `json:"tool_choice,omitempty"`
+	// ParallelToolCalls enables parallel tool calls when supported.
+	ParallelToolCalls *bool `json:"parallel_tool_calls,omitempty"`
+	// ResponseFormat selects the requested structured output format.
+	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+	// StreamOptions configures optional stream metadata.
+	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
 	// IncludeUsage preserves usage inclusion for adapters receiving normalized requests.
 	IncludeUsage bool `json:"-"`
 }

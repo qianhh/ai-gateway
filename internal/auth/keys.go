@@ -29,32 +29,50 @@ var (
 
 // Record contains persisted key metadata and a verifier, never the plaintext secret.
 type Record struct {
-	ID       string
+	// ID is the public non-secret key identifier.
+	ID string
+	// TenantID identifies the owner of the key.
 	TenantID string
 	// Verifier stores the HMAC-SHA-256 digest; the plaintext key secret is never persisted.
 	Verifier [sha256.Size]byte
 	// Status records whether the key is active, rotated, or revoked.
-	Status      string
+	Status string
+	// Roles lists the permissions assigned to this API key.
+	Roles []chat.Role
+	// ModelScopes lists the logical models this API key may invoke.
 	ModelScopes []string
-	ExpiresAt   time.Time
+	// ExpiresAt is the point after which authentication fails.
+	ExpiresAt time.Time
 	// ValidUntil is the rotation overlap deadline; zero means there is no overlap deadline.
 	ValidUntil time.Time
-	CreatedAt  time.Time
-	RotatedAt  time.Time
-	RevokedAt  time.Time
+	// CreatedAt records when the key was issued.
+	CreatedAt time.Time
+	// RotatedAt records when the key was superseded by rotation.
+	RotatedAt time.Time
+	// RevokedAt records when the key was revoked.
+	RevokedAt time.Time
 }
 
 // KeyMetadata is the non-secret information returned after key issuance or rotation.
 type KeyMetadata struct {
-	ID       string
-	TenantID string
+	// ID is the public non-secret key identifier.
+	ID string `json:"id"`
+	// TenantID identifies the owner of the key.
+	TenantID string `json:"tenant_id"`
 	// Status records whether the key is active, rotated, or revoked.
-	Status      string
-	ModelScopes []string
-	ExpiresAt   time.Time
-	CreatedAt   time.Time
-	RotatedAt   time.Time
-	RevokedAt   time.Time
+	Status string `json:"status"`
+	// Roles lists the permissions assigned to this API key.
+	Roles []chat.Role `json:"roles"`
+	// ModelScopes lists the logical models this API key may invoke.
+	ModelScopes []string `json:"model_scopes"`
+	// ExpiresAt is the point after which authentication fails.
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	// CreatedAt records when the key was issued.
+	CreatedAt time.Time `json:"created_at"`
+	// RotatedAt records when the key was superseded by rotation.
+	RotatedAt time.Time `json:"rotated_at,omitempty"`
+	// RevokedAt records when the key was revoked.
+	RevokedAt time.Time `json:"revoked_at,omitempty"`
 }
 
 // Store is the authoritative API key metadata store. Rotate must atomically create
@@ -98,10 +116,15 @@ func NewService(store Store, pepper []byte, cacheTTL time.Duration) (*Service, e
 
 // Issue creates an API key and returns its plaintext value exactly once.
 func (s *Service) Issue(ctx context.Context, tenantID string, scopes []string, expiresAt time.Time) (string, KeyMetadata, error) {
+	return s.IssueWithRoles(ctx, tenantID, nil, scopes, expiresAt)
+}
+
+// IssueWithRoles creates a key with explicit authorization roles and model scopes.
+func (s *Service) IssueWithRoles(ctx context.Context, tenantID string, roles []chat.Role, scopes []string, expiresAt time.Time) (string, KeyMetadata, error) {
 	if strings.TrimSpace(tenantID) == "" || (!expiresAt.IsZero() && !expiresAt.After(s.now())) {
 		return "", KeyMetadata{}, fmt.Errorf("tenant ID and a future expiration are required")
 	}
-	record, secret, err := s.newRecord(tenantID, scopes, expiresAt)
+	record, secret, err := s.newRecord(tenantID, roles, scopes, expiresAt)
 	if err != nil {
 		return "", KeyMetadata{}, err
 	}
@@ -124,7 +147,7 @@ func (s *Service) Rotate(ctx context.Context, oldID string, overlap time.Duratio
 	if old.Status != "active" || (!old.ExpiresAt.IsZero() && !old.ExpiresAt.After(now)) {
 		return "", KeyMetadata{}, ErrInvalidKey
 	}
-	replacement, secret, err := s.newRecord(old.TenantID, old.ModelScopes, old.ExpiresAt)
+	replacement, secret, err := s.newRecord(old.TenantID, old.Roles, old.ModelScopes, old.ExpiresAt)
 	if err != nil {
 		return "", KeyMetadata{}, err
 	}
@@ -137,7 +160,52 @@ func (s *Service) Rotate(ctx context.Context, oldID string, overlap time.Duratio
 }
 
 func metadata(record Record) KeyMetadata {
-	return KeyMetadata{ID: record.ID, TenantID: record.TenantID, Status: record.Status, ModelScopes: append([]string(nil), record.ModelScopes...), ExpiresAt: record.ExpiresAt, CreatedAt: record.CreatedAt, RotatedAt: record.RotatedAt, RevokedAt: record.RevokedAt}
+	return KeyMetadata{ID: record.ID, TenantID: record.TenantID, Status: record.Status, Roles: append([]chat.Role(nil), record.Roles...), ModelScopes: append([]string(nil), record.ModelScopes...), ExpiresAt: record.ExpiresAt, CreatedAt: record.CreatedAt, RotatedAt: record.RotatedAt, RevokedAt: record.RevokedAt}
+}
+
+// GetForTenant returns metadata only when the key belongs to the supplied tenant.
+func (s *Service) GetForTenant(ctx context.Context, tenantID, keyID string) (KeyMetadata, error) {
+	record, err := s.store.Get(ctx, keyID)
+	if err != nil {
+		if errors.Is(err, ErrInvalidKey) {
+			return KeyMetadata{}, ErrInvalidKey
+		}
+		return KeyMetadata{}, fmt.Errorf("load API key: %w", ErrUnavailable)
+	}
+	if record.TenantID != tenantID {
+		return KeyMetadata{}, ErrInvalidKey
+	}
+	return metadata(record), nil
+}
+
+// RotateForTenant rotates a key only when it belongs to the supplied tenant.
+func (s *Service) RotateForTenant(ctx context.Context, tenantID, keyID string, overlap time.Duration) (string, KeyMetadata, error) {
+	record, err := s.store.Get(ctx, keyID)
+	if err != nil {
+		if errors.Is(err, ErrInvalidKey) {
+			return "", KeyMetadata{}, ErrInvalidKey
+		}
+		return "", KeyMetadata{}, fmt.Errorf("load API key: %w", ErrUnavailable)
+	}
+	if record.TenantID != tenantID {
+		return "", KeyMetadata{}, ErrInvalidKey
+	}
+	return s.Rotate(ctx, keyID, overlap)
+}
+
+// RevokeForTenant revokes a key only when it belongs to the supplied tenant.
+func (s *Service) RevokeForTenant(ctx context.Context, tenantID, keyID string) error {
+	record, err := s.store.Get(ctx, keyID)
+	if err != nil {
+		if errors.Is(err, ErrInvalidKey) {
+			return ErrInvalidKey
+		}
+		return fmt.Errorf("load API key: %w", ErrUnavailable)
+	}
+	if record.TenantID != tenantID {
+		return ErrInvalidKey
+	}
+	return s.Revoke(ctx, keyID)
 }
 
 // Revoke prevents subsequent authentication. Requests already authenticated may finish.
@@ -173,10 +241,10 @@ func (s *Service) Authenticate(ctx context.Context, key string) (chat.Principal,
 	if subtle.ConstantTimeCompare(provided[:], record.Verifier[:]) != 1 {
 		return chat.Principal{}, ErrInvalidKey
 	}
-	return chat.Principal{TenantID: record.TenantID, KeyID: record.ID, ModelScopes: append([]string(nil), record.ModelScopes...)}, nil
+	return chat.Principal{TenantID: record.TenantID, KeyID: record.ID, Roles: append([]chat.Role(nil), record.Roles...), ModelScopes: append([]string(nil), record.ModelScopes...)}, nil
 }
 
-func (s *Service) newRecord(tenantID string, scopes []string, expiresAt time.Time) (Record, string, error) {
+func (s *Service) newRecord(tenantID string, roles []chat.Role, scopes []string, expiresAt time.Time) (Record, string, error) {
 	var idBytes, secretBytes [32]byte
 	if _, err := rand.Read(idBytes[:16]); err != nil {
 		return Record{}, "", fmt.Errorf("generate key ID: %w", err)
@@ -186,7 +254,7 @@ func (s *Service) newRecord(tenantID string, scopes []string, expiresAt time.Tim
 	}
 	id := hex.EncodeToString(idBytes[:16])
 	secret := base64.RawURLEncoding.EncodeToString(secretBytes[:])
-	return Record{ID: id, TenantID: tenantID, Verifier: s.verifier(secret), Status: "active", ModelScopes: append([]string(nil), scopes...), ExpiresAt: expiresAt, CreatedAt: s.now()}, secret, nil
+	return Record{ID: id, TenantID: tenantID, Verifier: s.verifier(secret), Status: "active", Roles: append([]chat.Role(nil), roles...), ModelScopes: append([]string(nil), scopes...), ExpiresAt: expiresAt, CreatedAt: s.now()}, secret, nil
 }
 
 func (s *Service) verifier(secret string) [sha256.Size]byte {

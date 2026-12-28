@@ -53,12 +53,20 @@ func (e *CompletionError) Unwrap() error {
 
 // ChatCompletionService executes non-streaming chat completions with a provider adapter.
 type ChatCompletionService struct {
+	// adapter sends normalized requests to a configured provider.
 	adapter provider.Adapter
+	// authorizer checks authenticated requests before provider invocation.
+	authorizer ModelAuthorizer
 }
 
 // NewChatCompletionService creates a service backed by the given provider adapter.
 func NewChatCompletionService(adapter provider.Adapter) *ChatCompletionService {
 	return &ChatCompletionService{adapter: adapter}
+}
+
+// NewChatCompletionServiceWithAuthorizer creates a service that authorizes requests before provider invocation.
+func NewChatCompletionServiceWithAuthorizer(adapter provider.Adapter, authorizer ModelAuthorizer) *ChatCompletionService {
+	return &ChatCompletionService{adapter: adapter, authorizer: authorizer}
 }
 
 type completionResponse struct {
@@ -93,6 +101,9 @@ func (s *ChatCompletionService) Complete(ctx context.Context, request chat.Compl
 		return nil, &CompletionError{Failure: CompletionFailureUpstreamUnavailable}
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeRequest(ctx, request); err != nil {
 		return nil, err
 	}
 	if err := s.validateRequestCapabilities(request); err != nil {
@@ -175,6 +186,9 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 		return nil, &CompletionError{Failure: CompletionFailureUpstreamUnavailable}
 	}
 	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeRequest(ctx, request); err != nil {
 		return nil, err
 	}
 	if err := s.validateRequestCapabilities(request); err != nil {
@@ -280,6 +294,19 @@ func (s *ChatCompletionService) Stream(ctx context.Context, request chat.Complet
 	}()
 	return normalized, nil
 }
+
+func (s *ChatCompletionService) authorizeRequest(ctx context.Context, request chat.CompletionRequest) error {
+	if request.Principal.KeyID == "" {
+		return nil
+	}
+	if s.authorizer == nil {
+		return ErrModelAuthorizationUnavailable
+	}
+	return s.authorizer.AuthorizeModel(ctx, request.Principal, request.Model)
+}
+
+// ErrModelAuthorizationUnavailable indicates that model authorization was not configured.
+var ErrModelAuthorizationUnavailable = errors.New("model authorization unavailable")
 
 func sendStreamEvent(ctx context.Context, events chan<- chat.StreamEvent, event chat.StreamEvent) bool {
 	select {

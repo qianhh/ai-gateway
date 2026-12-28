@@ -16,6 +16,7 @@ import (
 type recordingAdapter struct {
 	provider.Adapter
 	request chat.CompletionRequest
+	calls   int
 }
 
 type failingAdapter struct {
@@ -24,8 +25,15 @@ type failingAdapter struct {
 }
 
 func (a *recordingAdapter) Complete(ctx context.Context, request provider.Request) (provider.Response, error) {
+	a.calls++
 	a.request = request
 	return a.Adapter.Complete(ctx, request)
+}
+
+func (a *recordingAdapter) Stream(ctx context.Context, request provider.Request) (<-chan provider.StreamEvent, error) {
+	a.calls++
+	a.request = request
+	return a.Adapter.Stream(ctx, request)
 }
 
 func (a *failingAdapter) Complete(context.Context, provider.Request) (provider.Response, error) {

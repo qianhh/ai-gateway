@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/qianhh/ai-gateway/internal/authz"
 	"github.com/qianhh/ai-gateway/internal/chat"
 )
 
@@ -28,6 +29,7 @@ func TestModelListServiceFiltersTenantAndKeyScopes(t *testing.T) {
 	result, err := service.List(context.Background(), chat.Principal{
 		TenantID:    "tenant-a",
 		KeyID:       "key-a",
+		Roles:       []chat.Role{chat.RoleModelOperator},
 		ModelScopes: []string{"gpt-a"},
 	})
 	if err != nil {
@@ -49,7 +51,7 @@ func TestModelListServiceReturnsEmptyListWithoutGrantedScopes(t *testing.T) {
 		{TenantID: "tenant-a", Model: chat.Model{ID: "gpt-a"}},
 	}})
 
-	result, err := service.List(context.Background(), chat.Principal{TenantID: "tenant-a", KeyID: "key-a"})
+	result, err := service.List(context.Background(), chat.Principal{TenantID: "tenant-a", KeyID: "key-a", Roles: []chat.Role{chat.RoleModelOperator}})
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
@@ -65,9 +67,22 @@ func TestModelListServicePropagatesCatalogError(t *testing.T) {
 	_, err := service.List(context.Background(), chat.Principal{
 		TenantID:    "tenant-a",
 		KeyID:       "key-a",
+		Roles:       []chat.Role{chat.RoleModelOperator},
 		ModelScopes: []string{"gpt-a"},
 	})
 	if !errors.Is(err, catalogErr) {
 		t.Fatalf("List() error = %v, want %v", err, catalogErr)
+	}
+}
+
+func TestModelListServiceDeniesRolesWithoutModelAccess(t *testing.T) {
+	service := NewModelListService(&testModelCatalog{models: []ScopedModel{
+		{TenantID: "tenant-a", Model: chat.Model{ID: "gpt-a"}},
+	}})
+	_, err := service.List(context.Background(), chat.Principal{
+		TenantID: "tenant-a", KeyID: "key-a", Roles: []chat.Role{chat.RoleUsageReader}, ModelScopes: []string{"gpt-a"},
+	})
+	if !errors.Is(err, authz.ErrPermissionDenied) {
+		t.Fatalf("List() error = %v, want permission denied", err)
 	}
 }
