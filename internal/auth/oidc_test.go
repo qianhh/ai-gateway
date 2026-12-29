@@ -13,9 +13,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/qianhh/ai-gateway/internal/authz"
 	"github.com/qianhh/ai-gateway/internal/chat"
 	"github.com/qianhh/ai-gateway/internal/config"
 )
@@ -50,7 +52,8 @@ func TestOIDCAuthorizationCodePKCEFlow(t *testing.T) {
 	})
 	defer server.Close()
 	config := oidcTestConfig(server.URL)
-	authenticator, err := NewOIDCAuthenticator(config)
+	store := newTestOIDCStateStore()
+	authenticator, err := newOIDCAuthenticator(config, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +80,11 @@ func TestOIDCAuthorizationCodePKCEFlow(t *testing.T) {
 		"iss": server.URL, "aud": config.OIDCAudience, "sub": "operator-a", "tenant_id": "tenant-a",
 		"roles": []string{string(chat.RoleKeyManager)}, "nonce": nonce, "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix(),
 	})
-	sessionID, err := authenticator.CompleteLogin(context.Background(), state, "authorization-code")
+	callbackAuthenticator, err := newOIDCAuthenticator(config, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sessionID, err := callbackAuthenticator.CompleteLogin(context.Background(), state, "authorization-code")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +110,63 @@ func TestOIDCAuthorizationCodePKCEFlow(t *testing.T) {
 	}
 	if _, err := authenticator.CompleteLogin(context.Background(), state, "authorization-code"); err == nil {
 		t.Fatal("authorization state was accepted more than once")
+	}
+	store.err = errors.New("Redis unavailable")
+	if _, _, err := authenticator.BeginLogin(context.Background()); !errors.Is(err, ErrAdminIdentityUnavailable) {
+		t.Fatalf("BeginLogin() error = %v, want identity unavailable", err)
+	}
+	if _, err := callbackAuthenticator.CompleteLogin(context.Background(), "state", "code"); !errors.Is(err, ErrAdminIdentityUnavailable) {
+		t.Fatalf("CompleteLogin() error = %v, want identity unavailable", err)
+	}
+	if _, err := authenticator.AuthenticateAdmin(context.Background(), "session:"+sessionID); !errors.Is(err, ErrAdminIdentityUnavailable) {
+		t.Fatalf("AuthenticateAdmin(session) error = %v, want identity unavailable", err)
+	}
+	if err := authenticator.LogoutSession(context.Background(), sessionID); !errors.Is(err, ErrAdminIdentityUnavailable) {
+		t.Fatalf("LogoutSession() error = %v, want identity unavailable", err)
+	}
+}
+
+func TestOIDCStateStoreRejectsExpiredValues(t *testing.T) {
+	store := newTestOIDCStateStore()
+	if err := store.SaveTransaction(context.Background(), "expired", loginTransaction{Nonce: "n"}, -time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.ConsumeTransaction(context.Background(), "expired"); err != nil || ok {
+		t.Fatalf("ConsumeTransaction(expired) = %v, %v", ok, err)
+	}
+	if err := store.SaveSession(context.Background(), "expired", adminSession{}, -time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := store.GetSession(context.Background(), "expired"); err != nil || ok {
+		t.Fatalf("GetSession(expired) = %v, %v", ok, err)
+	}
+}
+
+func TestOIDCStateValuesSerialize(t *testing.T) {
+	transaction := loginTransaction{Verifier: "pkce-verifier", Nonce: "nonce-value"}
+	encoded, err := json.Marshal(transaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedTransaction loginTransaction
+	if err := json.Unmarshal(encoded, &decodedTransaction); err != nil {
+		t.Fatal(err)
+	}
+	if decodedTransaction != transaction {
+		t.Fatalf("transaction after JSON round trip = %+v, want %+v", decodedTransaction, transaction)
+	}
+
+	session := adminSession{Principal: authz.AdminPrincipal{Subject: "operator-a", TenantID: "tenant-a", Roles: []chat.Role{chat.RoleKeyManager}}}
+	encoded, err = json.Marshal(session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedSession adminSession
+	if err := json.Unmarshal(encoded, &decodedSession); err != nil {
+		t.Fatal(err)
+	}
+	if decodedSession.Principal.Subject != session.Principal.Subject || decodedSession.Principal.TenantID != session.Principal.TenantID || len(decodedSession.Principal.Roles) != 1 {
+		t.Fatalf("session after JSON round trip = %+v, want %+v", decodedSession, session)
 	}
 }
 
@@ -163,7 +227,7 @@ func TestOIDCRejectsInvalidTokensAndClaims(t *testing.T) {
 				}
 				token = signOIDCTestToken(t, signer, "key-a", claims)
 			}
-			authenticator, err := NewOIDCAuthenticator(cfg)
+			authenticator, err := newOIDCAuthenticator(cfg, newTestOIDCStateStore())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -188,7 +252,7 @@ func TestOIDCMapsIdentityProviderFailuresToUnavailable(t *testing.T) {
 	})
 	defer server.Close()
 	cfg := oidcTestConfig(server.URL)
-	authenticator, err := NewOIDCAuthenticator(cfg)
+	authenticator, err := newOIDCAuthenticator(cfg, newTestOIDCStateStore())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +266,80 @@ func TestOIDCMapsIdentityProviderFailuresToUnavailable(t *testing.T) {
 }
 
 func oidcTestConfig(issuer string) config.Config {
-	return config.Config{OIDCIssuer: issuer, OIDCAudience: "gateway-admin", OIDCRedirectURL: "https://gateway.example.test/admin/v1/auth/callback"}
+	return config.Config{OIDCIssuer: issuer, OIDCAudience: "gateway-admin", OIDCRedirectURL: "https://gateway.example.test/admin/v1/auth/callback", RedisURL: "redis://localhost:6379"}
+}
+
+type testOIDCStateStore struct {
+	mu           sync.Mutex
+	transactions map[string]testOIDCValue[loginTransaction]
+	sessions     map[string]testOIDCValue[adminSession]
+	err          error
+}
+
+type testOIDCValue[T any] struct {
+	value   T
+	expires time.Time
+}
+
+func newTestOIDCStateStore() *testOIDCStateStore {
+	return &testOIDCStateStore{transactions: make(map[string]testOIDCValue[loginTransaction]), sessions: make(map[string]testOIDCValue[adminSession])}
+}
+
+func (s *testOIDCStateStore) SaveTransaction(_ context.Context, state string, transaction loginTransaction, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	s.transactions[state] = testOIDCValue[loginTransaction]{value: transaction, expires: time.Now().Add(ttl)}
+	return nil
+}
+
+func (s *testOIDCStateStore) ConsumeTransaction(_ context.Context, state string) (loginTransaction, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return loginTransaction{}, false, s.err
+	}
+	entry, ok := s.transactions[state]
+	delete(s.transactions, state)
+	if !ok || !entry.expires.After(time.Now()) {
+		return loginTransaction{}, false, nil
+	}
+	return entry.value, true, nil
+}
+
+func (s *testOIDCStateStore) SaveSession(_ context.Context, sessionID string, session adminSession, ttl time.Duration) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	s.sessions[sessionID] = testOIDCValue[adminSession]{value: session, expires: time.Now().Add(ttl)}
+	return nil
+}
+
+func (s *testOIDCStateStore) GetSession(_ context.Context, sessionID string) (adminSession, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return adminSession{}, false, s.err
+	}
+	entry, ok := s.sessions[sessionID]
+	if !ok || !entry.expires.After(time.Now()) {
+		return adminSession{}, false, nil
+	}
+	return entry.value, true, nil
+}
+
+func (s *testOIDCStateStore) DeleteSession(_ context.Context, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	delete(s.sessions, sessionID)
+	return nil
 }
 
 func newOIDCTestServer(t *testing.T, handler func(http.ResponseWriter, *http.Request, string)) *httptest.Server {

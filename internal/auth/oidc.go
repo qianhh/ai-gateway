@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/redis/go-redis/v9"
 	"golang.org/x/oauth2"
 
 	"github.com/qianhh/ai-gateway/internal/authz"
@@ -45,29 +46,52 @@ type OIDCAuthenticator struct {
 	rolesClaim string
 	// httpClient bounds OIDC discovery, JWKS, and token exchange requests.
 	httpClient *http.Client
-	// mu protects provider and outstanding authorization transactions.
+	// mu protects provider discovery state.
 	mu sync.Mutex
 	// provider is the discovered issuer metadata and remote signing key set.
 	provider *oidc.Provider
-	// transactions stores short-lived authorization state, nonce, and PKCE verifiers.
-	transactions map[string]loginTransaction
-	// sessions stores verified administrator principals behind opaque browser session identifiers.
-	sessions map[string]adminSession
+	// store persists one-time login transactions and verified administrator sessions.
+	store oidcStateStore
 }
 
 type loginTransaction struct {
-	verifier string
-	nonce    string
-	expires  time.Time
+	// Verifier is the PKCE verifier paired with the authorization request.
+	Verifier string `json:"verifier"`
+	// Nonce binds the ID token to the authorization request.
+	Nonce string `json:"nonce"`
 }
 
 type adminSession struct {
-	principal authz.AdminPrincipal
-	expires   time.Time
+	// Principal is the identity and authorization data extracted from a verified ID token.
+	Principal authz.AdminPrincipal `json:"principal"`
+}
+
+type oidcStateStore interface {
+	// SaveTransaction stores a pending authorization transaction for its lifetime.
+	SaveTransaction(context.Context, string, loginTransaction, time.Duration) error
+	// ConsumeTransaction atomically removes and returns a pending authorization transaction.
+	ConsumeTransaction(context.Context, string) (loginTransaction, bool, error)
+	// SaveSession stores a verified principal for the supplied lifetime.
+	SaveSession(context.Context, string, adminSession, time.Duration) error
+	// GetSession loads a verified principal by opaque session ID.
+	GetSession(context.Context, string) (adminSession, bool, error)
+	// DeleteSession revokes a session by opaque session ID.
+	DeleteSession(context.Context, string) error
 }
 
 // NewOIDCAuthenticator creates an OIDC administrator authenticator from gateway configuration.
 func NewOIDCAuthenticator(cfg config.Config) (*OIDCAuthenticator, error) {
+	if cfg.OIDCIssuer == "" || cfg.OIDCAudience == "" || cfg.OIDCRedirectURL == "" {
+		return nil, fmt.Errorf("OIDC issuer, audience, and redirect URL are required")
+	}
+	redisOptions, err := redis.ParseURL(cfg.RedisURL)
+	if err != nil {
+		return nil, fmt.Errorf("parse Redis URL: %w", err)
+	}
+	return newOIDCAuthenticator(cfg, &redisOIDCStateStore{client: redis.NewClient(redisOptions)})
+}
+
+func newOIDCAuthenticator(cfg config.Config, store oidcStateStore) (*OIDCAuthenticator, error) {
 	if cfg.OIDCIssuer == "" || cfg.OIDCAudience == "" || cfg.OIDCRedirectURL == "" {
 		return nil, fmt.Errorf("OIDC issuer, audience, and redirect URL are required")
 	}
@@ -89,8 +113,7 @@ func NewOIDCAuthenticator(cfg config.Config) (*OIDCAuthenticator, error) {
 		tenantClaim:  cfg.OIDCTenantClaim,
 		rolesClaim:   cfg.OIDCRolesClaim,
 		httpClient:   customHTTPClient,
-		transactions: make(map[string]loginTransaction),
-		sessions:     make(map[string]adminSession),
+		store:        store,
 	}, nil
 }
 
@@ -109,11 +132,9 @@ func (a *OIDCAuthenticator) BeginLogin(ctx context.Context) (string, string, err
 		return "", "", fmt.Errorf("create OIDC nonce: %w", ErrAdminIdentityUnavailable)
 	}
 	verifier := oauth2.GenerateVerifier()
-	now := time.Now()
-	a.mu.Lock()
-	a.purgeExpired(now)
-	a.transactions[state] = loginTransaction{verifier: verifier, nonce: nonce, expires: now.Add(10 * time.Minute)}
-	a.mu.Unlock()
+	if err := a.store.SaveTransaction(ctx, state, loginTransaction{Verifier: verifier, Nonce: nonce}, 10*time.Minute); err != nil {
+		return "", "", fmt.Errorf("store OIDC transaction: %w", ErrAdminIdentityUnavailable)
+	}
 	url := a.oauthConfig(provider).AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(verifier))
 	return url, state, nil
 }
@@ -123,18 +144,18 @@ func (a *OIDCAuthenticator) CompleteLogin(ctx context.Context, state, code strin
 	if state == "" || code == "" {
 		return "", ErrInvalidAdminToken
 	}
-	a.mu.Lock()
-	transaction, ok := a.transactions[state]
-	delete(a.transactions, state)
-	a.mu.Unlock()
-	if !ok || !transaction.expires.After(time.Now()) {
+	transaction, ok, err := a.store.ConsumeTransaction(ctx, state)
+	if err != nil {
+		return "", fmt.Errorf("consume OIDC transaction: %w", ErrAdminIdentityUnavailable)
+	}
+	if !ok {
 		return "", ErrInvalidAdminToken
 	}
 	provider, err := a.getProvider(ctx)
 	if err != nil {
 		return "", fmt.Errorf("discover OIDC issuer: %w", ErrAdminIdentityUnavailable)
 	}
-	token, err := a.oauthConfig(provider).Exchange(oidc.ClientContext(ctx, a.httpClient), code, oauth2.VerifierOption(transaction.verifier))
+	token, err := a.oauthConfig(provider).Exchange(oidc.ClientContext(ctx, a.httpClient), code, oauth2.VerifierOption(transaction.Verifier))
 	if err != nil {
 		var retrieveErr *oauth2.RetrieveError
 		if !errors.As(err, &retrieveErr) || retrieveErr.Response == nil || retrieveErr.Response.StatusCode >= 500 || retrieveErr.Response.StatusCode == 429 {
@@ -150,25 +171,25 @@ func (a *OIDCAuthenticator) CompleteLogin(ctx context.Context, state, code strin
 	if err != nil {
 		return "", err
 	}
-	if idToken.Nonce != transaction.nonce {
+	if idToken.Nonce != transaction.Nonce {
 		return "", ErrInvalidAdminToken
 	}
 	sessionID, err := randomURLValue(32)
 	if err != nil {
 		return "", fmt.Errorf("create administrator session: %w", ErrAdminIdentityUnavailable)
 	}
-	a.mu.Lock()
-	a.purgeExpired(time.Now())
-	a.sessions[sessionID] = adminSession{principal: principal, expires: idToken.Expiry}
-	a.mu.Unlock()
+	ttl := time.Until(idToken.Expiry)
+	if ttl <= 0 || a.store.SaveSession(ctx, sessionID, adminSession{Principal: principal}, ttl) != nil {
+		return "", fmt.Errorf("store administrator session: %w", ErrAdminIdentityUnavailable)
+	}
 	return sessionID, nil
 }
 
 // LogoutSession revokes a server-side administrator session.
-func (a *OIDCAuthenticator) LogoutSession(_ context.Context, sessionID string) error {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	delete(a.sessions, sessionID)
+func (a *OIDCAuthenticator) LogoutSession(ctx context.Context, sessionID string) error {
+	if err := a.store.DeleteSession(ctx, sessionID); err != nil {
+		return fmt.Errorf("delete administrator session: %w", ErrAdminIdentityUnavailable)
+	}
 	return nil
 }
 
@@ -179,14 +200,14 @@ func (a *OIDCAuthenticator) AuthenticateAdmin(ctx context.Context, token string)
 	}
 	if strings.HasPrefix(token, "session:") {
 		sessionID := strings.TrimPrefix(token, "session:")
-		a.mu.Lock()
-		a.purgeExpired(time.Now())
-		session, ok := a.sessions[sessionID]
-		a.mu.Unlock()
+		session, ok, err := a.store.GetSession(ctx, sessionID)
+		if err != nil {
+			return authz.AdminPrincipal{}, fmt.Errorf("load administrator session: %w", ErrAdminIdentityUnavailable)
+		}
 		if !ok {
 			return authz.AdminPrincipal{}, ErrInvalidAdminToken
 		}
-		return cloneAdminPrincipal(session.principal), nil
+		return cloneAdminPrincipal(session.Principal), nil
 	}
 	provider, err := a.getProvider(ctx)
 	if err != nil {
@@ -239,19 +260,6 @@ func (a *OIDCAuthenticator) getProvider(ctx context.Context) (*oidc.Provider, er
 
 func (a *OIDCAuthenticator) oauthConfig(provider *oidc.Provider) *oauth2.Config {
 	return &oauth2.Config{ClientID: a.audience, Endpoint: provider.Endpoint(), RedirectURL: a.redirectURL, Scopes: []string{oidc.ScopeOpenID, "profile", "email"}}
-}
-
-func (a *OIDCAuthenticator) purgeExpired(now time.Time) {
-	for state, transaction := range a.transactions {
-		if !transaction.expires.After(now) {
-			delete(a.transactions, state)
-		}
-	}
-	for sessionID, session := range a.sessions {
-		if !session.expires.After(now) {
-			delete(a.sessions, sessionID)
-		}
-	}
 }
 
 func stringClaim(claims map[string]json.RawMessage, name string) (string, bool) {
