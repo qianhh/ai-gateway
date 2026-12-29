@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/qianhh/ai-gateway/internal/auth"
 	"github.com/qianhh/ai-gateway/internal/config"
 	httptransport "github.com/qianhh/ai-gateway/internal/transport/http"
 )
@@ -22,7 +23,7 @@ type gatewayServer interface {
 
 type runDependencies struct {
 	loadConfig   func() (config.Config, error)
-	newServer    func(config.Config) gatewayServer
+	newServer    func(config.Config) (gatewayServer, error)
 	listen       func(string, string) (net.Listener, error)
 	signals      <-chan os.Signal
 	stopSignals  func()
@@ -41,8 +42,18 @@ func run() error {
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
 
 	deps := runDependencies{
-		loadConfig:  config.Load,
-		newServer:   func(cfg config.Config) gatewayServer { return httptransport.NewServerWithConfig(cfg) },
+		loadConfig: config.Load,
+		newServer: func(cfg config.Config) (gatewayServer, error) {
+			var adminAuthenticator *auth.OIDCAuthenticator
+			if cfg.OIDCIssuer != "" {
+				var err error
+				adminAuthenticator, err = auth.NewOIDCAuthenticator(cfg)
+				if err != nil {
+					return nil, err
+				}
+			}
+			return httptransport.NewServerWithAdminServices(cfg, nil, nil, nil, adminAuthenticator, nil), nil
+		},
 		listen:      net.Listen,
 		signals:     stop,
 		stopSignals: func() { signal.Stop(stop) },
@@ -60,7 +71,10 @@ func runWithDependencies(deps runDependencies) error {
 		return err
 	}
 
-	s := deps.newServer(cfg)
+	s, err := deps.newServer(cfg)
+	if err != nil {
+		return fmt.Errorf("configure gateway server: %w", err)
+	}
 	listener, err := deps.listen("tcp", cfg.Addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.Addr, err)

@@ -41,6 +41,12 @@ func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, exe
 	router.GET("/admin/v1/keys/:key_id", handler.AdminGetKey(adminAuthenticator, keyManager))
 	router.POST("/admin/v1/keys/:key_id/rotate", handler.AdminRotateKey(adminAuthenticator, keyManager))
 	router.DELETE("/admin/v1/keys/:key_id", handler.AdminRevokeKey(adminAuthenticator, keyManager))
+	var oidcLogin handler.AdminOIDCLoginService
+	if configured, ok := adminAuthenticator.(handler.AdminOIDCLoginService); ok {
+		oidcLogin = configured
+	}
+	router.GET("/admin/v1/auth/login", handler.AdminOIDCLogin(oidcLogin))
+	router.GET("/admin/v1/auth/callback", handler.AdminOIDCCallback(oidcLogin))
 	return router
 }
 

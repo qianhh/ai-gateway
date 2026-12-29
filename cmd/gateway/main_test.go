@@ -82,8 +82,8 @@ func TestRunRejectsListenerStartupFailure(t *testing.T) {
 		loadConfig: func() (config.Config, error) {
 			return testConfig(), nil
 		},
-		newServer: func(config.Config) gatewayServer {
-			return &fakeGatewayServer{}
+		newServer: func(config.Config) (gatewayServer, error) {
+			return &fakeGatewayServer{}, nil
 		},
 		listen: func(string, string) (net.Listener, error) {
 			return nil, listenErr
@@ -111,8 +111,8 @@ func TestRunReturnsServingError(t *testing.T) {
 		loadConfig: func() (config.Config, error) {
 			return testConfig(), nil
 		},
-		newServer: func(config.Config) gatewayServer {
-			return &fakeGatewayServer{serveErr: serveErr}
+		newServer: func(config.Config) (gatewayServer, error) {
+			return &fakeGatewayServer{serveErr: serveErr}, nil
 		},
 		listen: func(string, string) (net.Listener, error) {
 			return listener, nil
@@ -154,8 +154,8 @@ func TestRunGracefulShutdownSignals(t *testing.T) {
 				loadConfig: func() (config.Config, error) {
 					return testConfig(), nil
 				},
-				newServer: func(config.Config) gatewayServer {
-					return server
+				newServer: func(config.Config) (gatewayServer, error) {
+					return server, nil
 				},
 				listen: func(string, string) (net.Listener, error) {
 					return listener, nil
@@ -215,8 +215,8 @@ func TestRunReturnsGracefulShutdownError(t *testing.T) {
 		loadConfig: func() (config.Config, error) {
 			return testConfig(), nil
 		},
-		newServer: func(config.Config) gatewayServer {
-			return server
+		newServer: func(config.Config) (gatewayServer, error) {
+			return server, nil
 		},
 		listen: func(string, string) (net.Listener, error) {
 			return listener, nil
@@ -262,8 +262,8 @@ func TestRunStartsLocalServerAndStopsIt(t *testing.T) {
 		loadConfig: func() (config.Config, error) {
 			return cfg, nil
 		},
-		newServer: func(cfg config.Config) gatewayServer {
-			return httptransport.NewServerWithConfig(cfg)
+		newServer: func(cfg config.Config) (gatewayServer, error) {
+			return httptransport.NewServerWithConfig(cfg), nil
 		},
 		listen: func(network, address string) (net.Listener, error) {
 			listener, err := net.Listen(network, address)

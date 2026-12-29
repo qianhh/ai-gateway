@@ -6,6 +6,12 @@ import (
 )
 
 func TestLoadDefaults(t *testing.T) {
+	t.Setenv("GATEWAY_OIDC_ISSUER", "")
+	t.Setenv("GATEWAY_OIDC_AUDIENCE", "")
+	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "")
+	t.Setenv("GATEWAY_OIDC_SUBJECT_CLAIM", "")
+	t.Setenv("GATEWAY_OIDC_TENANT_CLAIM", "")
+	t.Setenv("GATEWAY_OIDC_ROLES_CLAIM", "")
 	t.Setenv("GATEWAY_ADDR", "")
 	t.Setenv("GATEWAY_SHUTDOWN_TIMEOUT", "")
 	t.Setenv("GATEWAY_MAX_REQUEST_BODY_BYTES", "")
@@ -27,6 +33,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.Addr != DefaultAddr {
 		t.Errorf("Addr = %q, want %q", cfg.Addr, DefaultAddr)
+	}
+	if cfg.OIDCSubjectClaim != "sub" || cfg.OIDCTenantClaim != "tenant_id" || cfg.OIDCRolesClaim != "roles" {
+		t.Fatalf("OIDC claim defaults = %q, %q, %q", cfg.OIDCSubjectClaim, cfg.OIDCTenantClaim, cfg.OIDCRolesClaim)
 	}
 	if cfg.ShutdownTimeout != DefaultShutdownTimeout {
 		t.Errorf("ShutdownTimeout = %v, want %v", cfg.ShutdownTimeout, DefaultShutdownTimeout)
@@ -70,6 +79,12 @@ func TestLoadDefaults(t *testing.T) {
 }
 
 func TestLoadCustomValues(t *testing.T) {
+	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
+	t.Setenv("GATEWAY_OIDC_AUDIENCE", "gateway-admin")
+	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "https://gateway.example.test/admin/v1/auth/callback")
+	t.Setenv("GATEWAY_OIDC_SUBJECT_CLAIM", "user_id")
+	t.Setenv("GATEWAY_OIDC_TENANT_CLAIM", "org_id")
+	t.Setenv("GATEWAY_OIDC_ROLES_CLAIM", "groups")
 	t.Setenv("GATEWAY_ADDR", "127.0.0.1:9090")
 	t.Setenv("GATEWAY_SHUTDOWN_TIMEOUT", "5s")
 	t.Setenv("GATEWAY_MAX_REQUEST_BODY_BYTES", "2097152")
@@ -91,6 +106,9 @@ func TestLoadCustomValues(t *testing.T) {
 	}
 	if cfg.Addr != "127.0.0.1:9090" {
 		t.Errorf("Addr = %q", cfg.Addr)
+	}
+	if cfg.OIDCIssuer != "https://identity.example.test" || cfg.OIDCAudience != "gateway-admin" || cfg.OIDCRedirectURL != "https://gateway.example.test/admin/v1/auth/callback" || cfg.OIDCSubjectClaim != "user_id" || cfg.OIDCTenantClaim != "org_id" || cfg.OIDCRolesClaim != "groups" {
+		t.Fatalf("OIDC config = %+v", cfg)
 	}
 	if cfg.ShutdownTimeout != 5*time.Second {
 		t.Errorf("ShutdownTimeout = %v", cfg.ShutdownTimeout)
@@ -130,6 +148,31 @@ func TestLoadCustomValues(t *testing.T) {
 	}
 	if cfg.MaxConcurrentStreams != 16 {
 		t.Errorf("MaxConcurrentStreams = %d", cfg.MaxConcurrentStreams)
+	}
+}
+
+func TestLoadRejectsPartialOIDCConfiguration(t *testing.T) {
+	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
+	t.Setenv("GATEWAY_OIDC_AUDIENCE", "")
+	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() error = nil for partial OIDC configuration")
+	}
+}
+
+func TestLoadRejectsOIDCWithoutRedirectURL(t *testing.T) {
+	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
+	t.Setenv("GATEWAY_OIDC_AUDIENCE", "gateway-admin")
+	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() error = nil without OIDC redirect URL")
+	}
+}
+
+func TestValidateRejectsInsecureNonLoopbackOIDCRedirectURL(t *testing.T) {
+	cfg := Config{OIDCIssuer: "https://identity.example.test", OIDCAudience: "gateway-admin", OIDCRedirectURL: "http://gateway.example.test/admin/v1/auth/callback"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Validate() error = nil for non-loopback HTTP OIDC redirect URL")
 	}
 }
 
