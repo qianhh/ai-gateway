@@ -166,6 +166,75 @@ func TestAdminOIDCCallbackSetsSecureSessionCookie(t *testing.T) {
 	}
 }
 
+func TestAdminOIDCCallbackToSPARedirectsAndHidesFailureDetails(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	callbackURL := "https://app.example.test/admin/callback?from=login"
+	router := gin.New()
+	router.GET("/admin/v1/auth/callback", AdminOIDCCallbackToSPA(adminOIDCLoginStub{token: "opaque-session-id"}, callbackURL))
+	request := httptest.NewRequest(http.MethodGet, "/admin/v1/auth/callback?state=state-a&code=code-a&redirect_uri=https%3A%2F%2Fevil.example.test", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusSeeOther || recorder.Header().Get("Location") != callbackURL {
+		t.Fatalf("success response = %d, Location = %q", recorder.Code, recorder.Header().Get("Location"))
+	}
+	cookies := recorder.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Value != "opaque-session-id" || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode {
+		t.Fatalf("callback cookies = %+v", cookies)
+	}
+
+	failedRouter := gin.New()
+	failedRouter.GET("/admin/v1/auth/callback", AdminOIDCCallbackToSPA(adminOIDCLoginStub{err: errors.New("provider secret detail")}, callbackURL))
+	failed := httptest.NewRecorder()
+	failedRouter.ServeHTTP(failed, httptest.NewRequest(http.MethodGet, "/admin/v1/auth/callback?code=bad", nil))
+	if failed.Code != http.StatusSeeOther || failed.Header().Get("Location") != "https://app.example.test/admin/callback?error=oidc_callback_failed&from=login" || strings.Contains(failed.Header().Get("Location"), "provider") {
+		t.Fatalf("failure response = %d, Location = %q", failed.Code, failed.Header().Get("Location"))
+	}
+
+	providerError := httptest.NewRecorder()
+	router.ServeHTTP(providerError, httptest.NewRequest(http.MethodGet, "/admin/v1/auth/callback?error=access_denied&error_description=private", nil))
+	if providerError.Code != http.StatusSeeOther || providerError.Header().Get("Location") != "https://app.example.test/admin/callback?error=oidc_callback_failed&from=login" {
+		t.Fatalf("provider failure response = %d, Location = %q", providerError.Code, providerError.Header().Get("Location"))
+	}
+}
+
+func TestAdminSessionReturnsPrincipalAndStableUnauthorizedResponses(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	admin := authz.AdminPrincipal{Subject: "operator-a", TenantID: "tenant-a", Roles: []chat.Role{chat.RoleKeyManager}}
+	router := gin.New()
+	router.GET("/admin/v1/auth/session", AdminSession(adminAuthenticatorStub{principal: admin}))
+	request := httptest.NewRequest(http.MethodGet, "/admin/v1/auth/session", nil)
+	request.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: "session-id"})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), `"subject":"operator-a"`) || !strings.Contains(recorder.Body.String(), `"tenant_id":"tenant-a"`) || !strings.Contains(recorder.Body.String(), `"roles":["key_manager"]`) {
+		t.Fatalf("session response = %d %s", recorder.Code, recorder.Body.String())
+	}
+
+	for _, tt := range []struct {
+		name          string
+		authenticator adminAuthenticatorStub
+		cookie        bool
+	}{
+		{name: "missing"},
+		{name: "invalid", authenticator: adminAuthenticatorStub{err: auth.ErrInvalidAdminToken}, cookie: true},
+		{name: "expired", authenticator: adminAuthenticatorStub{err: auth.ErrInvalidAdminToken}, cookie: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint := gin.New()
+			endpoint.GET("/admin/v1/auth/session", AdminSession(tt.authenticator))
+			req := httptest.NewRequest(http.MethodGet, "/admin/v1/auth/session", nil)
+			if tt.cookie {
+				req.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: "session-id"})
+			}
+			res := httptest.NewRecorder()
+			endpoint.ServeHTTP(res, req)
+			if res.Code != http.StatusUnauthorized || !strings.Contains(res.Body.String(), "authentication_error") {
+				t.Fatalf("response = %d %s", res.Code, res.Body.String())
+			}
+		})
+	}
+}
+
 func TestAdminKeyHandlerAcceptsSessionCookie(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	manager := &adminKeyManagerStub{}

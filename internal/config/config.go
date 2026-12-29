@@ -55,6 +55,8 @@ type Config struct {
 	OIDCAudience string
 	// OIDCRedirectURL is the registered callback URL for administrator sign-in.
 	OIDCRedirectURL string
+	// OIDCSPACallbackURL is the fixed frontend URL used after administrator sign-in.
+	OIDCSPACallbackURL string
 	// OIDCSubjectClaim names the claim that identifies the administrator.
 	OIDCSubjectClaim string
 	// OIDCTenantClaim names the claim that identifies the administrator's tenant.
@@ -115,12 +117,13 @@ func Load() (Config, error) {
 		MaxConcurrentStreams:   DefaultMaxConcurrentStreams,
 	}
 	for name, target := range map[string]*string{
-		"GATEWAY_OIDC_ISSUER":        &cfg.OIDCIssuer,
-		"GATEWAY_OIDC_AUDIENCE":      &cfg.OIDCAudience,
-		"GATEWAY_OIDC_REDIRECT_URL":  &cfg.OIDCRedirectURL,
-		"GATEWAY_OIDC_SUBJECT_CLAIM": &cfg.OIDCSubjectClaim,
-		"GATEWAY_OIDC_TENANT_CLAIM":  &cfg.OIDCTenantClaim,
-		"GATEWAY_OIDC_ROLES_CLAIM":   &cfg.OIDCRolesClaim,
+		"GATEWAY_OIDC_ISSUER":           &cfg.OIDCIssuer,
+		"GATEWAY_OIDC_AUDIENCE":         &cfg.OIDCAudience,
+		"GATEWAY_OIDC_REDIRECT_URL":     &cfg.OIDCRedirectURL,
+		"GATEWAY_OIDC_SPA_CALLBACK_URL": &cfg.OIDCSPACallbackURL,
+		"GATEWAY_OIDC_SUBJECT_CLAIM":    &cfg.OIDCSubjectClaim,
+		"GATEWAY_OIDC_TENANT_CLAIM":     &cfg.OIDCTenantClaim,
+		"GATEWAY_OIDC_ROLES_CLAIM":      &cfg.OIDCRolesClaim,
 	} {
 		if value := os.Getenv(name); value != "" {
 			*target = value
@@ -214,6 +217,13 @@ func (c Config) Validate() error {
 		}
 		if strings.TrimSpace(c.OIDCRedirectURL) == "" {
 			return fmt.Errorf("GATEWAY_OIDC_REDIRECT_URL is required when OIDC is enabled")
+		}
+		if strings.TrimSpace(c.OIDCSPACallbackURL) == "" {
+			return fmt.Errorf("GATEWAY_OIDC_SPA_CALLBACK_URL is required when OIDC is enabled")
+		}
+		spaURL, err := url.Parse(c.OIDCSPACallbackURL)
+		if err != nil || spaURL.Host == "" || spaURL.Hostname() == "" || spaURL.User != nil || spaURL.Fragment != "" || (spaURL.Scheme != "https" && !(spaURL.Scheme == "http" && isLoopbackHost(spaURL.Hostname()))) {
+			return fmt.Errorf("GATEWAY_OIDC_SPA_CALLBACK_URL must use HTTPS, except for loopback HTTP development URLs")
 		}
 		redirectURL, err := url.Parse(c.OIDCRedirectURL)
 		if err != nil || redirectURL.Host == "" || (redirectURL.Scheme != "https" && !(redirectURL.Scheme == "http" && isLoopbackHost(redirectURL.Hostname()))) {

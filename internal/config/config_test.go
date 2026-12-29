@@ -9,6 +9,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("GATEWAY_OIDC_ISSUER", "")
 	t.Setenv("GATEWAY_OIDC_AUDIENCE", "")
 	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "")
+	t.Setenv("GATEWAY_OIDC_SPA_CALLBACK_URL", "")
 	t.Setenv("GATEWAY_OIDC_SUBJECT_CLAIM", "")
 	t.Setenv("GATEWAY_OIDC_TENANT_CLAIM", "")
 	t.Setenv("GATEWAY_OIDC_ROLES_CLAIM", "")
@@ -83,6 +84,7 @@ func TestLoadCustomValues(t *testing.T) {
 	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
 	t.Setenv("GATEWAY_OIDC_AUDIENCE", "gateway-admin")
 	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "https://gateway.example.test/admin/v1/auth/callback")
+	t.Setenv("GATEWAY_OIDC_SPA_CALLBACK_URL", "https://app.example.test/admin/callback")
 	t.Setenv("GATEWAY_OIDC_SUBJECT_CLAIM", "user_id")
 	t.Setenv("GATEWAY_OIDC_TENANT_CLAIM", "org_id")
 	t.Setenv("GATEWAY_OIDC_ROLES_CLAIM", "groups")
@@ -109,7 +111,7 @@ func TestLoadCustomValues(t *testing.T) {
 	if cfg.Addr != "127.0.0.1:9090" {
 		t.Errorf("Addr = %q", cfg.Addr)
 	}
-	if cfg.OIDCIssuer != "https://identity.example.test" || cfg.OIDCAudience != "gateway-admin" || cfg.OIDCRedirectURL != "https://gateway.example.test/admin/v1/auth/callback" || cfg.OIDCSubjectClaim != "user_id" || cfg.OIDCTenantClaim != "org_id" || cfg.OIDCRolesClaim != "groups" {
+	if cfg.OIDCIssuer != "https://identity.example.test" || cfg.OIDCAudience != "gateway-admin" || cfg.OIDCRedirectURL != "https://gateway.example.test/admin/v1/auth/callback" || cfg.OIDCSPACallbackURL != "https://app.example.test/admin/callback" || cfg.OIDCSubjectClaim != "user_id" || cfg.OIDCTenantClaim != "org_id" || cfg.OIDCRolesClaim != "groups" {
 		t.Fatalf("OIDC config = %+v", cfg)
 	}
 	if cfg.RedisURL != "redis://localhost:6379/2" {
@@ -160,6 +162,7 @@ func TestLoadRejectsPartialOIDCConfiguration(t *testing.T) {
 	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
 	t.Setenv("GATEWAY_OIDC_AUDIENCE", "")
 	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "")
+	t.Setenv("GATEWAY_OIDC_SPA_CALLBACK_URL", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() error = nil for partial OIDC configuration")
 	}
@@ -178,6 +181,7 @@ func TestLoadRejectsOIDCWithoutRedisURL(t *testing.T) {
 	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
 	t.Setenv("GATEWAY_OIDC_AUDIENCE", "gateway-admin")
 	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "https://gateway.example.test/admin/v1/auth/callback")
+	t.Setenv("GATEWAY_OIDC_SPA_CALLBACK_URL", "https://app.example.test/admin/callback")
 	t.Setenv("GATEWAY_REDIS_URL", "")
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() error = nil without Redis URL")
@@ -188,6 +192,7 @@ func TestLoadRejectsInvalidRedisURL(t *testing.T) {
 	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
 	t.Setenv("GATEWAY_OIDC_AUDIENCE", "gateway-admin")
 	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "https://gateway.example.test/admin/v1/auth/callback")
+	t.Setenv("GATEWAY_OIDC_SPA_CALLBACK_URL", "https://app.example.test/admin/callback")
 	t.Setenv("GATEWAY_REDIS_URL", "http://localhost:6379")
 	if _, err := Load(); err == nil {
 		t.Fatal("Load() error = nil for invalid Redis URL")
@@ -195,9 +200,24 @@ func TestLoadRejectsInvalidRedisURL(t *testing.T) {
 }
 
 func TestValidateRejectsInsecureNonLoopbackOIDCRedirectURL(t *testing.T) {
-	cfg := Config{OIDCIssuer: "https://identity.example.test", OIDCAudience: "gateway-admin", OIDCRedirectURL: "http://gateway.example.test/admin/v1/auth/callback", RedisURL: "redis://localhost:6379"}
+	cfg := Config{OIDCIssuer: "https://identity.example.test", OIDCAudience: "gateway-admin", OIDCRedirectURL: "http://gateway.example.test/admin/v1/auth/callback", OIDCSPACallbackURL: "https://app.example.test/admin/callback", RedisURL: "redis://localhost:6379"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("Validate() error = nil for non-loopback HTTP OIDC redirect URL")
+	}
+}
+
+func TestValidateRequiresValidOIDCSPACallbackURL(t *testing.T) {
+	base := Config{OIDCIssuer: "https://identity.example.test", OIDCAudience: "gateway-admin", OIDCRedirectURL: "https://gateway.example.test/admin/v1/auth/callback", OIDCSubjectClaim: DefaultOIDCSubjectClaim, OIDCTenantClaim: DefaultOIDCTenantClaim, OIDCRolesClaim: DefaultOIDCRolesClaim, RedisURL: "redis://localhost:6379", Addr: ":8080", ShutdownTimeout: time.Second, MaxRequestBodyBytes: 1, ReadTimeout: time.Second, WriteTimeout: time.Second, IdleTimeout: time.Second, ReadHeaderTimeout: time.Second, MaxHeaderBytes: 1}
+	for _, callbackURL := range []string{"", "://invalid", "http://app.example.test/callback", "https://user@app.example.test/callback", "https://app.example.test/callback#fragment"} {
+		cfg := base
+		cfg.OIDCSPACallbackURL = callbackURL
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("Validate() error = nil for SPA callback URL %q", callbackURL)
+		}
+	}
+	base.OIDCSPACallbackURL = "http://localhost:3000/admin/callback?from=login"
+	if err := base.Validate(); err != nil {
+		t.Fatalf("Validate() error for loopback SPA callback URL = %v", err)
 	}
 }
 

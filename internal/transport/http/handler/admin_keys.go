@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -51,7 +52,40 @@ func AdminOIDCLogin(authenticator AdminOIDCLoginService) gin.HandlerFunc {
 
 // AdminOIDCCallback exchanges the OIDC authorization code and sets an administrator session cookie.
 func AdminOIDCCallback(authenticator AdminOIDCLoginService) gin.HandlerFunc {
+	return adminOIDCCallback(authenticator, "", false)
+}
+
+// AdminOIDCCallbackToSPA redirects completed OIDC logins to the fixed SPA callback URL.
+func AdminOIDCCallbackToSPA(authenticator AdminOIDCLoginService, callbackURL string) gin.HandlerFunc {
+	return adminOIDCCallback(authenticator, callbackURL, true)
+}
+
+func adminOIDCCallback(authenticator AdminOIDCLoginService, callbackURL string, redirectToSPA bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if redirectToSPA {
+			fail := func() {
+				location := callbackURL
+				if parsed, err := url.Parse(callbackURL); err == nil {
+					query := parsed.Query()
+					query.Set("error", "oidc_callback_failed")
+					parsed.RawQuery = query.Encode()
+					location = parsed.String()
+				}
+				c.Redirect(http.StatusSeeOther, location)
+			}
+			if authenticator == nil || c.Query("error") != "" {
+				fail()
+				return
+			}
+			sessionID, err := authenticator.CompleteLogin(c.Request.Context(), c.Query("state"), c.Query("code"))
+			if err != nil {
+				fail()
+				return
+			}
+			setAdminSessionCookie(c, sessionID)
+			c.Redirect(http.StatusSeeOther, callbackURL)
+			return
+		}
 		if authenticator == nil {
 			writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
 			return
@@ -65,15 +99,31 @@ func AdminOIDCCallback(authenticator AdminOIDCLoginService) gin.HandlerFunc {
 			writeAdminAuthenticationError(c, err)
 			return
 		}
-		http.SetCookie(c.Writer, &http.Cookie{
-			Name:     adminSessionCookieName,
-			Value:    sessionID,
-			Path:     "/admin/v1",
-			HttpOnly: true,
-			Secure:   true,
-			SameSite: http.SameSiteLaxMode,
-		})
+		setAdminSessionCookie(c, sessionID)
 		c.Status(http.StatusNoContent)
+	}
+}
+
+func setAdminSessionCookie(c *gin.Context, sessionID string) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     adminSessionCookieName,
+		Value:    sessionID,
+		Path:     "/admin/v1",
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+// AdminSession returns the authenticated administrator's identity and roles.
+func AdminSession(authenticator AdminAuthenticator) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		admin, apiErr := authenticateAdmin(c, authenticator)
+		if apiErr != nil {
+			writeAPIError(c, apiErr)
+			return
+		}
+		c.JSON(http.StatusOK, admin)
 	}
 }
 

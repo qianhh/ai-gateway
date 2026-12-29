@@ -63,6 +63,57 @@ func TestHealthEndpoints(t *testing.T) {
 	}
 }
 
+func TestAdminCORSAllowsOnlyConfiguredSPAOrigin(t *testing.T) {
+	cfg := config.Config{Addr: ":8080", OIDCSPACallbackURL: "https://app.example.test:443/admin/callback"}
+	server := NewServerWithConfig(cfg)
+
+	allowed := httptest.NewRecorder()
+	allowedRequest := httptest.NewRequest(nethttp.MethodOptions, "/admin/v1/auth/session", nil)
+	allowedRequest.Header.Set("Origin", "https://app.example.test")
+	allowedRequest.Header.Set("Access-Control-Request-Method", "GET")
+	allowedRequest.Header.Set("Access-Control-Request-Headers", "content-type, authorization")
+	server.Engine().ServeHTTP(allowed, allowedRequest)
+	if allowed.Code != nethttp.StatusNoContent || allowed.Header().Get("Access-Control-Allow-Origin") != "https://app.example.test" || allowed.Header().Get("Access-Control-Allow-Credentials") != "true" {
+		t.Fatalf("allowed preflight = %d, headers %v", allowed.Code, allowed.Header())
+	}
+
+	denied := httptest.NewRecorder()
+	deniedRequest := httptest.NewRequest(nethttp.MethodOptions, "/admin/v1/auth/session", nil)
+	deniedRequest.Header.Set("Origin", "https://evil.example.test")
+	deniedRequest.Header.Set("Access-Control-Request-Method", "GET")
+	server.Engine().ServeHTTP(denied, deniedRequest)
+	if denied.Code != nethttp.StatusForbidden || denied.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unapproved preflight = %d, headers %v", denied.Code, denied.Header())
+	}
+
+	disallowedHeader := httptest.NewRecorder()
+	disallowedRequest := httptest.NewRequest(nethttp.MethodOptions, "/admin/v1/auth/session", nil)
+	disallowedRequest.Header.Set("Origin", "https://app.example.test")
+	disallowedRequest.Header.Set("Access-Control-Request-Method", "GET")
+	disallowedRequest.Header.Set("Access-Control-Request-Headers", "x-unapproved")
+	server.Engine().ServeHTTP(disallowedHeader, disallowedRequest)
+	if disallowedHeader.Code != nethttp.StatusForbidden {
+		t.Fatalf("unapproved header preflight = %d, headers %v", disallowedHeader.Code, disallowedHeader.Header())
+	}
+
+	disallowedMethod := httptest.NewRecorder()
+	disallowedMethodRequest := httptest.NewRequest(nethttp.MethodOptions, "/admin/v1/auth/session", nil)
+	disallowedMethodRequest.Header.Set("Origin", "https://app.example.test")
+	disallowedMethodRequest.Header.Set("Access-Control-Request-Method", "PUT")
+	server.Engine().ServeHTTP(disallowedMethod, disallowedMethodRequest)
+	if disallowedMethod.Code != nethttp.StatusForbidden {
+		t.Fatalf("unapproved method preflight = %d, headers %v", disallowedMethod.Code, disallowedMethod.Header())
+	}
+
+	session := httptest.NewRecorder()
+	sessionRequest := httptest.NewRequest(nethttp.MethodGet, "/admin/v1/auth/session", nil)
+	sessionRequest.Header.Set("Origin", "https://app.example.test")
+	server.Engine().ServeHTTP(session, sessionRequest)
+	if session.Code != nethttp.StatusUnauthorized || session.Header().Get("Access-Control-Allow-Origin") != "https://app.example.test" {
+		t.Fatalf("session endpoint = %d, headers %v", session.Code, session.Header())
+	}
+}
+
 func TestServerRoutesTenantScopedModelsEndpoint(t *testing.T) {
 	s := NewServerWithServices(config.Config{
 		Addr:                ":0",

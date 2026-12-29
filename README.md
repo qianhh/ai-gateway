@@ -70,6 +70,7 @@ Server settings:
 | `GATEWAY_OIDC_ISSUER` | unset | OIDC issuer URL for administrator login; configure with audience and redirect URL |
 | `GATEWAY_OIDC_AUDIENCE` | unset | OIDC client ID and required administrator token audience |
 | `GATEWAY_OIDC_REDIRECT_URL` | unset | Registered callback URL, normally `https://<gateway>/admin/v1/auth/callback` |
+| `GATEWAY_OIDC_SPA_CALLBACK_URL` | unset | Fixed SPA callback URL for OIDC success and failure redirects; required when OIDC is enabled and its origin is the only origin allowed for credentialed admin CORS |
 | `GATEWAY_OIDC_SUBJECT_CLAIM` | `sub` | Verified claim used as administrator subject |
 | `GATEWAY_OIDC_TENANT_CLAIM` | `tenant_id` | Verified claim used as administrator tenant ID |
 | `GATEWAY_OIDC_ROLES_CLAIM` | `roles` | Verified claim containing gateway administrator roles |
@@ -81,6 +82,6 @@ Endpoints:
 - `GET /readyz`: readiness check; returns `503` once shutdown starts or while any explicitly registered dependency is unavailable. Register dependencies with `Server.RegisterDependency(name)` and update them with `Server.SetDependencyReady(name, ready)`; a newly registered dependency starts unavailable.
 - `POST /v1/chat/completions`: validates the documented initial request fields and returns a stable JSON error when validation fails. Requests cannot be completed until a chat completion executor is configured.
 - `GET /v1/models`: returns the OpenAI-compatible model-list shape for the authenticated tenant and API key. The response contains only logical models allowed by the key's model scope.
-- `GET /admin/v1/auth/login` and `/admin/v1/auth/callback`: start OIDC authorization code login with PKCE and set an `HttpOnly` session cookie after verifying the ID token. `POST /admin/v1/auth/logout` revokes the server-side session and clears the cookie. Administrator APIs accept that cookie or an OIDC JWT supplied as `Authorization: Bearer <jwt>`; logout does not revoke stateless bearer tokens.
+- `GET /admin/v1/auth/login` and `/admin/v1/auth/callback`: start OIDC authorization code login with PKCE. The callback sets an `HttpOnly`, `Secure`, `SameSite=Lax` session cookie and redirects with `303` to the fixed `GATEWAY_OIDC_SPA_CALLBACK_URL`; failures redirect there with only `error=oidc_callback_failed`. `GET /admin/v1/auth/session` returns the authenticated administrator's `subject`, `tenant_id`, and `roles`, or `401` when the credential is missing or invalid. Credentialed cross-origin admin requests are allowed only from the configured SPA origin. `POST /admin/v1/auth/logout` revokes the server-side session and clears the cookie. Administrator APIs accept that cookie or an OIDC JWT supplied as `Authorization: Bearer <jwt>`; logout does not revoke stateless bearer tokens.
 
 On `SIGINT` or `SIGTERM`, the server stops accepting new connections and drains in-flight requests within `GATEWAY_SHUTDOWN_TIMEOUT`.
