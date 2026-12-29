@@ -12,6 +12,7 @@ func TestLoadDefaults(t *testing.T) {
 	t.Setenv("GATEWAY_OIDC_SUBJECT_CLAIM", "")
 	t.Setenv("GATEWAY_OIDC_TENANT_CLAIM", "")
 	t.Setenv("GATEWAY_OIDC_ROLES_CLAIM", "")
+	t.Setenv("GATEWAY_REDIS_URL", "")
 	t.Setenv("GATEWAY_ADDR", "")
 	t.Setenv("GATEWAY_SHUTDOWN_TIMEOUT", "")
 	t.Setenv("GATEWAY_MAX_REQUEST_BODY_BYTES", "")
@@ -85,6 +86,7 @@ func TestLoadCustomValues(t *testing.T) {
 	t.Setenv("GATEWAY_OIDC_SUBJECT_CLAIM", "user_id")
 	t.Setenv("GATEWAY_OIDC_TENANT_CLAIM", "org_id")
 	t.Setenv("GATEWAY_OIDC_ROLES_CLAIM", "groups")
+	t.Setenv("GATEWAY_REDIS_URL", "redis://localhost:6379/2")
 	t.Setenv("GATEWAY_ADDR", "127.0.0.1:9090")
 	t.Setenv("GATEWAY_SHUTDOWN_TIMEOUT", "5s")
 	t.Setenv("GATEWAY_MAX_REQUEST_BODY_BYTES", "2097152")
@@ -109,6 +111,9 @@ func TestLoadCustomValues(t *testing.T) {
 	}
 	if cfg.OIDCIssuer != "https://identity.example.test" || cfg.OIDCAudience != "gateway-admin" || cfg.OIDCRedirectURL != "https://gateway.example.test/admin/v1/auth/callback" || cfg.OIDCSubjectClaim != "user_id" || cfg.OIDCTenantClaim != "org_id" || cfg.OIDCRolesClaim != "groups" {
 		t.Fatalf("OIDC config = %+v", cfg)
+	}
+	if cfg.RedisURL != "redis://localhost:6379/2" {
+		t.Fatalf("RedisURL = %q", cfg.RedisURL)
 	}
 	if cfg.ShutdownTimeout != 5*time.Second {
 		t.Errorf("ShutdownTimeout = %v", cfg.ShutdownTimeout)
@@ -169,8 +174,28 @@ func TestLoadRejectsOIDCWithoutRedirectURL(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsOIDCWithoutRedisURL(t *testing.T) {
+	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
+	t.Setenv("GATEWAY_OIDC_AUDIENCE", "gateway-admin")
+	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "https://gateway.example.test/admin/v1/auth/callback")
+	t.Setenv("GATEWAY_REDIS_URL", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() error = nil without Redis URL")
+	}
+}
+
+func TestLoadRejectsInvalidRedisURL(t *testing.T) {
+	t.Setenv("GATEWAY_OIDC_ISSUER", "https://identity.example.test")
+	t.Setenv("GATEWAY_OIDC_AUDIENCE", "gateway-admin")
+	t.Setenv("GATEWAY_OIDC_REDIRECT_URL", "https://gateway.example.test/admin/v1/auth/callback")
+	t.Setenv("GATEWAY_REDIS_URL", "http://localhost:6379")
+	if _, err := Load(); err == nil {
+		t.Fatal("Load() error = nil for invalid Redis URL")
+	}
+}
+
 func TestValidateRejectsInsecureNonLoopbackOIDCRedirectURL(t *testing.T) {
-	cfg := Config{OIDCIssuer: "https://identity.example.test", OIDCAudience: "gateway-admin", OIDCRedirectURL: "http://gateway.example.test/admin/v1/auth/callback"}
+	cfg := Config{OIDCIssuer: "https://identity.example.test", OIDCAudience: "gateway-admin", OIDCRedirectURL: "http://gateway.example.test/admin/v1/auth/callback", RedisURL: "redis://localhost:6379"}
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("Validate() error = nil for non-loopback HTTP OIDC redirect URL")
 	}

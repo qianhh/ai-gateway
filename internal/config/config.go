@@ -61,6 +61,8 @@ type Config struct {
 	OIDCTenantClaim string
 	// OIDCRolesClaim names the claim that contains administrator roles.
 	OIDCRolesClaim string
+	// RedisURL is the connection URL for shared OIDC transaction and session storage.
+	RedisURL string
 	// Addr is a host:port HTTP listener address.
 	Addr string
 	// ShutdownTimeout is the maximum duration for draining in-flight requests.
@@ -123,6 +125,9 @@ func Load() (Config, error) {
 		if value := os.Getenv(name); value != "" {
 			*target = value
 		}
+	}
+	if value := os.Getenv("GATEWAY_REDIS_URL"); value != "" {
+		cfg.RedisURL = value
 	}
 
 	if value := os.Getenv("GATEWAY_ADDR"); value != "" {
@@ -203,6 +208,10 @@ func (c Config) Validate() error {
 		return fmt.Errorf("GATEWAY_OIDC_ISSUER and GATEWAY_OIDC_AUDIENCE must be configured together")
 	}
 	if c.OIDCIssuer != "" {
+		redisURL, err := url.Parse(c.RedisURL)
+		if strings.TrimSpace(c.RedisURL) == "" || err != nil || redisURL.Host == "" || (redisURL.Scheme != "redis" && redisURL.Scheme != "rediss") {
+			return fmt.Errorf("GATEWAY_REDIS_URL must be a valid redis:// or rediss:// URL when OIDC is enabled")
+		}
 		if strings.TrimSpace(c.OIDCRedirectURL) == "" {
 			return fmt.Errorf("GATEWAY_OIDC_REDIRECT_URL is required when OIDC is enabled")
 		}

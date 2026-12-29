@@ -73,6 +73,7 @@ Server settings:
 | `GATEWAY_OIDC_SUBJECT_CLAIM` | `sub` | Verified claim used as administrator subject |
 | `GATEWAY_OIDC_TENANT_CLAIM` | `tenant_id` | Verified claim used as administrator tenant ID |
 | `GATEWAY_OIDC_ROLES_CLAIM` | `roles` | Verified claim containing gateway administrator roles |
+| `GATEWAY_REDIS_URL` | unset | Redis URL (`redis://` or `rediss://`) used for shared OIDC login transactions and administrator sessions; required when OIDC is enabled |
 
 Endpoints:
 

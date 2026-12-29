@@ -34,11 +34,11 @@ var (
 // AdminPrincipal identifies an administrator authenticated outside the data plane.
 type AdminPrincipal struct {
 	// Subject is the stable identity of the administrator.
-	Subject string
+	Subject string `json:"subject"`
 	// TenantID is the tenant boundary for all operations by this administrator.
-	TenantID string
+	TenantID string `json:"tenant_id"`
 	// Roles lists the administrator's tenant-scoped roles.
-	Roles []chat.Role
+	Roles []chat.Role `json:"roles"`
 }
 
 // Authorize checks whether one of the principal's roles grants the requested action.
