@@ -39,6 +39,12 @@ const (
 	DefaultMaxStreamResponseBytes int64 = 16 << 20
 	// DefaultMaxConcurrentStreams is the default maximum number of concurrent streaming responses.
 	DefaultMaxConcurrentStreams = 128
+	// DefaultOIDCSubjectClaim names the default OIDC administrator subject claim.
+	DefaultOIDCSubjectClaim = "sub"
+	// DefaultOIDCTenantClaim names the default OIDC administrator tenant claim.
+	DefaultOIDCTenantClaim = "tenant_id"
+	// DefaultOIDCRolesClaim names the default OIDC administrator roles claim.
+	DefaultOIDCRolesClaim = "roles"
 )
 
 // Config contains the gateway's HTTP listener and shutdown settings.
@@ -88,9 +94,9 @@ type Config struct {
 // Load reads gateway settings from environment variables and validates the result.
 func Load() (Config, error) {
 	cfg := Config{
-		OIDCSubjectClaim:       "sub",
-		OIDCTenantClaim:        "tenant_id",
-		OIDCRolesClaim:         "roles",
+		OIDCSubjectClaim:       DefaultOIDCSubjectClaim,
+		OIDCTenantClaim:        DefaultOIDCTenantClaim,
+		OIDCRolesClaim:         DefaultOIDCRolesClaim,
 		Addr:                   DefaultAddr,
 		ShutdownTimeout:        DefaultShutdownTimeout,
 		MaxRequestBodyBytes:    DefaultMaxRequestBodyBytes,

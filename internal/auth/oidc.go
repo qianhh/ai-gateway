@@ -72,13 +72,13 @@ func NewOIDCAuthenticator(cfg config.Config) (*OIDCAuthenticator, error) {
 		return nil, fmt.Errorf("OIDC issuer, audience, and redirect URL are required")
 	}
 	if cfg.OIDCSubjectClaim == "" {
-		cfg.OIDCSubjectClaim = "sub"
+		cfg.OIDCSubjectClaim = config.DefaultOIDCSubjectClaim
 	}
 	if cfg.OIDCTenantClaim == "" {
-		cfg.OIDCTenantClaim = "tenant_id"
+		cfg.OIDCTenantClaim = config.DefaultOIDCTenantClaim
 	}
 	if cfg.OIDCRolesClaim == "" {
-		cfg.OIDCRolesClaim = "roles"
+		cfg.OIDCRolesClaim = config.DefaultOIDCRolesClaim
 	}
 	customHTTPClient := &http.Client{Timeout: defaultOIDCHTTPTimeout}
 	return &OIDCAuthenticator{
