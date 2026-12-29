@@ -164,6 +164,14 @@ func (a *OIDCAuthenticator) CompleteLogin(ctx context.Context, state, code strin
 	return sessionID, nil
 }
 
+// LogoutSession revokes a server-side administrator session.
+func (a *OIDCAuthenticator) LogoutSession(_ context.Context, sessionID string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.sessions, sessionID)
+	return nil
+}
+
 // AuthenticateAdmin resolves an administrator token to a verified principal.
 func (a *OIDCAuthenticator) AuthenticateAdmin(ctx context.Context, token string) (authz.AdminPrincipal, error) {
 	if strings.TrimSpace(token) == "" {

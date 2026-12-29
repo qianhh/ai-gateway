@@ -47,6 +47,7 @@ func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, exe
 	}
 	router.GET("/admin/v1/auth/login", handler.AdminOIDCLogin(oidcLogin))
 	router.GET("/admin/v1/auth/callback", handler.AdminOIDCCallback(oidcLogin))
+	router.POST("/admin/v1/auth/logout", handler.AdminOIDCLogout(oidcLogin))
 	return router
 }
 

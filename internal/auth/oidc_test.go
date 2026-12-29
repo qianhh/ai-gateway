@@ -95,6 +95,12 @@ func TestOIDCAuthorizationCodePKCEFlow(t *testing.T) {
 	if err != nil || bearerPrincipal.Subject != principal.Subject {
 		t.Fatalf("AuthenticateAdmin(bearer) = %+v, %v", bearerPrincipal, err)
 	}
+	if err := authenticator.LogoutSession(context.Background(), sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authenticator.AuthenticateAdmin(context.Background(), "session:"+sessionID); !errors.Is(err, ErrInvalidAdminToken) {
+		t.Fatalf("AuthenticateAdmin(revoked session) error = %v, want invalid token", err)
+	}
 	if _, err := authenticator.CompleteLogin(context.Background(), state, "authorization-code"); err == nil {
 		t.Fatal("authorization state was accepted more than once")
 	}

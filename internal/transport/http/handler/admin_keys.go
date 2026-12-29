@@ -29,6 +29,8 @@ type AdminOIDCLoginService interface {
 	BeginLogin(context.Context) (string, string, error)
 	// CompleteLogin exchanges the code and returns an opaque server-side session identifier.
 	CompleteLogin(context.Context, string, string) (string, error)
+	// LogoutSession revokes the identified server-side session.
+	LogoutSession(context.Context, string) error
 }
 
 // AdminOIDCLogin redirects the administrator to the configured OIDC authorization endpoint.
@@ -73,6 +75,33 @@ func AdminOIDCCallback(authenticator AdminOIDCLoginService) gin.HandlerFunc {
 		})
 		c.Status(http.StatusNoContent)
 	}
+}
+
+// AdminOIDCLogout revokes the browser session and clears its cookie.
+func AdminOIDCLogout(authenticator AdminOIDCLoginService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		cookie, err := c.Cookie(adminSessionCookieName)
+		if err == nil && cookie != "" && authenticator != nil {
+			if err := authenticator.LogoutSession(c.Request.Context(), cookie); err != nil {
+				writeAdminAuthenticationError(c, err)
+				return
+			}
+		}
+		clearAdminSessionCookie(c)
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func clearAdminSessionCookie(c *gin.Context) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     adminSessionCookieName,
+		Value:    "",
+		Path:     "/admin/v1",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // AdminKeyManager executes tenant-scoped API key lifecycle operations.

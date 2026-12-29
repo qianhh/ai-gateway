@@ -80,6 +80,6 @@ Endpoints:
 - `GET /readyz`: readiness check; returns `503` once shutdown starts or while any explicitly registered dependency is unavailable. Register dependencies with `Server.RegisterDependency(name)` and update them with `Server.SetDependencyReady(name, ready)`; a newly registered dependency starts unavailable.
 - `POST /v1/chat/completions`: validates the documented initial request fields and returns a stable JSON error when validation fails. Requests cannot be completed until a chat completion executor is configured.
 - `GET /v1/models`: returns the OpenAI-compatible model-list shape for the authenticated tenant and API key. The response contains only logical models allowed by the key's model scope.
-- `GET /admin/v1/auth/login` and `/admin/v1/auth/callback`: start OIDC authorization code login with PKCE and set an `HttpOnly` session cookie after verifying the ID token. Administrator APIs accept that cookie or an OIDC JWT supplied as `Authorization: Bearer <jwt>`.
+- `GET /admin/v1/auth/login` and `/admin/v1/auth/callback`: start OIDC authorization code login with PKCE and set an `HttpOnly` session cookie after verifying the ID token. `POST /admin/v1/auth/logout` revokes the server-side session and clears the cookie. Administrator APIs accept that cookie or an OIDC JWT supplied as `Authorization: Bearer <jwt>`; logout does not revoke stateless bearer tokens.
 
 On `SIGINT` or `SIGTERM`, the server stops accepting new connections and drains in-flight requests within `GATEWAY_SHUTDOWN_TIMEOUT`.

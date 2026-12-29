@@ -22,10 +22,11 @@ type adminAuthenticatorStub struct {
 }
 
 type adminOIDCLoginStub struct {
-	url   string
-	state string
-	token string
-	err   error
+	url              string
+	state            string
+	token            string
+	err              error
+	revokedSessionID *string
 }
 
 func (s adminOIDCLoginStub) BeginLogin(context.Context) (string, string, error) {
@@ -34,6 +35,13 @@ func (s adminOIDCLoginStub) BeginLogin(context.Context) (string, string, error) 
 
 func (s adminOIDCLoginStub) CompleteLogin(context.Context, string, string) (string, error) {
 	return s.token, s.err
+}
+
+func (s adminOIDCLoginStub) LogoutSession(_ context.Context, sessionID string) error {
+	if s.revokedSessionID != nil {
+		*s.revokedSessionID = sessionID
+	}
+	return s.err
 }
 
 func (a adminAuthenticatorStub) AuthenticateAdmin(context.Context, string) (authz.AdminPrincipal, error) {
@@ -170,6 +178,35 @@ func TestAdminKeyHandlerAcceptsSessionCookie(t *testing.T) {
 	router.ServeHTTP(recorder, request)
 	if recorder.Code != http.StatusOK || manager.getCalls != 1 {
 		t.Fatalf("cookie-authenticated response = %d %s, manager calls = %d", recorder.Code, recorder.Body.String(), manager.getCalls)
+	}
+}
+
+func TestAdminOIDCLogoutRevokesSessionAndClearsCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	revokedSessionID := ""
+	router := gin.New()
+	router.POST("/admin/v1/auth/logout", AdminOIDCLogout(adminOIDCLoginStub{revokedSessionID: &revokedSessionID}))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/admin/v1/auth/logout", nil)
+	request.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: "opaque-session-id"})
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent || revokedSessionID != "opaque-session-id" {
+		t.Fatalf("logout response = %d, revoked session = %q", recorder.Code, revokedSessionID)
+	}
+	cookies := recorder.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != adminSessionCookieName || cookies[0].Value != "" || cookies[0].MaxAge >= 0 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Path != "/admin/v1" {
+		t.Fatalf("logout cookies = %+v", cookies)
+	}
+}
+
+func TestAdminOIDCLogoutWithoutCookieIsIdempotent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/admin/v1/auth/logout", AdminOIDCLogout(nil))
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/admin/v1/auth/logout", nil))
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("logout response = %d %s", recorder.Code, recorder.Body.String())
 	}
 }
 
