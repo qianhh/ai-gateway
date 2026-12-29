@@ -21,6 +21,29 @@ type adminAuthenticatorStub struct {
 	err       error
 }
 
+type adminOIDCLoginStub struct {
+	url              string
+	state            string
+	token            string
+	err              error
+	revokedSessionID *string
+}
+
+func (s adminOIDCLoginStub) BeginLogin(context.Context) (string, string, error) {
+	return s.url, s.state, s.err
+}
+
+func (s adminOIDCLoginStub) CompleteLogin(context.Context, string, string) (string, error) {
+	return s.token, s.err
+}
+
+func (s adminOIDCLoginStub) LogoutSession(_ context.Context, sessionID string) error {
+	if s.revokedSessionID != nil {
+		*s.revokedSessionID = sessionID
+	}
+	return s.err
+}
+
 func (a adminAuthenticatorStub) AuthenticateAdmin(context.Context, string) (authz.AdminPrincipal, error) {
 	return a.principal, a.err
 }
@@ -116,6 +139,88 @@ func TestAdminKeysCreateUsesAuthenticatedTenantAndReturnsSecretOnce(t *testing.T
 	}
 	if manager.issuedTenant != "tenant-a" {
 		t.Fatalf("issued tenant = %q, want authenticated tenant", manager.issuedTenant)
+	}
+}
+
+func TestAdminOIDCCallbackSetsSecureSessionCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	login := adminOIDCLoginStub{url: "https://identity.example.test/authorize?response_type=code&code_challenge_method=S256", state: "state-a", token: "opaque-session-id"}
+	router := gin.New()
+	router.GET("/admin/v1/auth/login", AdminOIDCLogin(login))
+	router.GET("/admin/v1/auth/callback", AdminOIDCCallback(login))
+
+	loginResponse := httptest.NewRecorder()
+	router.ServeHTTP(loginResponse, httptest.NewRequest(http.MethodGet, "/admin/v1/auth/login", nil))
+	if loginResponse.Code != http.StatusFound || loginResponse.Header().Get("Location") != login.url || loginResponse.Header().Get("Set-Cookie") != "" {
+		t.Fatalf("login response = %d, headers %v", loginResponse.Code, loginResponse.Header())
+	}
+
+	callbackResponse := httptest.NewRecorder()
+	router.ServeHTTP(callbackResponse, httptest.NewRequest(http.MethodGet, "/admin/v1/auth/callback?state=state-a&code=code-a", nil))
+	if callbackResponse.Code != http.StatusNoContent {
+		t.Fatalf("callback response = %d %s, headers %v", callbackResponse.Code, callbackResponse.Body.String(), callbackResponse.Header())
+	}
+	cookies := callbackResponse.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != adminSessionCookieName || cookies[0].Value != "opaque-session-id" || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Path != "/admin/v1" {
+		t.Fatalf("callback cookies = %+v", cookies)
+	}
+}
+
+func TestAdminKeyHandlerAcceptsSessionCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	manager := &adminKeyManagerStub{}
+	admin := authz.AdminPrincipal{Subject: "operator", TenantID: "tenant-a", Roles: []chat.Role{chat.RoleKeyManager}}
+	router := gin.New()
+	router.GET("/admin/v1/keys/:key_id", AdminGetKey(adminAuthenticatorStub{principal: admin}, manager))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/admin/v1/keys/key-a", nil)
+	request.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: "opaque-session-id"})
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK || manager.getCalls != 1 {
+		t.Fatalf("cookie-authenticated response = %d %s, manager calls = %d", recorder.Code, recorder.Body.String(), manager.getCalls)
+	}
+}
+
+func TestAdminOIDCLogoutRevokesSessionAndClearsCookie(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	revokedSessionID := ""
+	router := gin.New()
+	router.POST("/admin/v1/auth/logout", AdminOIDCLogout(adminOIDCLoginStub{revokedSessionID: &revokedSessionID}))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, "/admin/v1/auth/logout", nil)
+	request.AddCookie(&http.Cookie{Name: adminSessionCookieName, Value: "opaque-session-id"})
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusNoContent || revokedSessionID != "opaque-session-id" {
+		t.Fatalf("logout response = %d, revoked session = %q", recorder.Code, revokedSessionID)
+	}
+	cookies := recorder.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != adminSessionCookieName || cookies[0].Value != "" || cookies[0].MaxAge >= 0 || !cookies[0].HttpOnly || !cookies[0].Secure || cookies[0].SameSite != http.SameSiteLaxMode || cookies[0].Path != "/admin/v1" {
+		t.Fatalf("logout cookies = %+v", cookies)
+	}
+}
+
+func TestAdminOIDCLogoutWithoutCookieIsIdempotent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.POST("/admin/v1/auth/logout", AdminOIDCLogout(nil))
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/admin/v1/auth/logout", nil))
+	if recorder.Code != http.StatusNoContent {
+		t.Fatalf("logout response = %d %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestAdminOIDCAuthenticationDependencyFailureIsUnavailable(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	manager := &adminKeyManagerStub{}
+	router.GET("/admin/v1/keys/:key_id", AdminGetKey(adminAuthenticatorStub{err: auth.ErrAdminIdentityUnavailable}, manager))
+	recorder := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/admin/v1/keys/key-a", nil)
+	request.Header.Set("Authorization", "Bearer admin-token")
+	router.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusServiceUnavailable || !strings.Contains(recorder.Body.String(), string(ErrorDependencyUnavailable)) || manager.getCalls != 0 {
+		t.Fatalf("response = %d %s, manager calls = %d", recorder.Code, recorder.Body.String(), manager.getCalls)
 	}
 }
 

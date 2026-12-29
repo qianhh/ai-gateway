@@ -15,10 +15,93 @@ import (
 	"github.com/qianhh/ai-gateway/internal/service"
 )
 
+const adminSessionCookieName = "gateway_admin_session"
+
 // AdminAuthenticator resolves an administrator credential that is distinct from data-plane API keys.
 type AdminAuthenticator interface {
 	// AuthenticateAdmin resolves a control-plane credential to an administrator principal.
 	AuthenticateAdmin(context.Context, string) (authz.AdminPrincipal, error)
+}
+
+// AdminOIDCLoginService starts OIDC authorization and completes its callback.
+type AdminOIDCLoginService interface {
+	// BeginLogin returns the issuer authorization URL and one-time state value.
+	BeginLogin(context.Context) (string, string, error)
+	// CompleteLogin exchanges the code and returns an opaque server-side session identifier.
+	CompleteLogin(context.Context, string, string) (string, error)
+	// LogoutSession revokes the identified server-side session.
+	LogoutSession(context.Context, string) error
+}
+
+// AdminOIDCLogin redirects the administrator to the configured OIDC authorization endpoint.
+func AdminOIDCLogin(authenticator AdminOIDCLoginService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if authenticator == nil {
+			writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
+			return
+		}
+		url, _, err := authenticator.BeginLogin(c.Request.Context())
+		if err != nil {
+			writeAdminAuthenticationError(c, err)
+			return
+		}
+		c.Redirect(http.StatusFound, url)
+	}
+}
+
+// AdminOIDCCallback exchanges the OIDC authorization code and sets an administrator session cookie.
+func AdminOIDCCallback(authenticator AdminOIDCLoginService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if authenticator == nil {
+			writeAPIError(c, NewAPIError(ErrorDependencyUnavailable, "", ""))
+			return
+		}
+		if c.Query("error") != "" {
+			writeAPIError(c, NewAPIError(ErrorInvalidAdminCredentials, "", ""))
+			return
+		}
+		sessionID, err := authenticator.CompleteLogin(c.Request.Context(), c.Query("state"), c.Query("code"))
+		if err != nil {
+			writeAdminAuthenticationError(c, err)
+			return
+		}
+		http.SetCookie(c.Writer, &http.Cookie{
+			Name:     adminSessionCookieName,
+			Value:    sessionID,
+			Path:     "/admin/v1",
+			HttpOnly: true,
+			Secure:   true,
+			SameSite: http.SameSiteLaxMode,
+		})
+		c.Status(http.StatusNoContent)
+	}
+}
+
+// AdminOIDCLogout revokes the browser session and clears its cookie.
+func AdminOIDCLogout(authenticator AdminOIDCLoginService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		cookie, err := c.Cookie(adminSessionCookieName)
+		if err == nil && cookie != "" && authenticator != nil {
+			if err := authenticator.LogoutSession(c.Request.Context(), cookie); err != nil {
+				writeAdminAuthenticationError(c, err)
+				return
+			}
+		}
+		clearAdminSessionCookie(c)
+		c.Status(http.StatusNoContent)
+	}
+}
+
+func clearAdminSessionCookie(c *gin.Context) {
+	http.SetCookie(c.Writer, &http.Cookie{
+		Name:     adminSessionCookieName,
+		Value:    "",
+		Path:     "/admin/v1",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
+	})
 }
 
 // AdminKeyManager executes tenant-scoped API key lifecycle operations.
@@ -158,18 +241,39 @@ func authorizeAdminKeyRequest(c *gin.Context, authenticator AdminAuthenticator, 
 
 func authenticateAdmin(c *gin.Context, authenticator AdminAuthenticator) (authz.AdminPrincipal, *APIError) {
 	authorization := strings.TrimSpace(c.GetHeader("Authorization"))
-	parts := strings.Fields(authorization)
-	if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
-		return authz.AdminPrincipal{}, NewAPIError(ErrorMissingAdminCredentials, "", "")
+	var token string
+	if authorization == "" {
+		cookie, err := c.Cookie(adminSessionCookieName)
+		if err != nil || strings.TrimSpace(cookie) == "" {
+			return authz.AdminPrincipal{}, NewAPIError(ErrorMissingAdminCredentials, "", "")
+		}
+		token = "session:" + cookie
+	} else {
+		parts := strings.Fields(authorization)
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") || strings.TrimSpace(parts[1]) == "" {
+			return authz.AdminPrincipal{}, NewAPIError(ErrorMissingAdminCredentials, "", "")
+		}
+		token = parts[1]
 	}
 	if authenticator == nil {
 		return authz.AdminPrincipal{}, NewAPIError(ErrorDependencyUnavailable, "", "")
 	}
-	principal, err := authenticator.AuthenticateAdmin(c.Request.Context(), parts[1])
+	principal, err := authenticator.AuthenticateAdmin(c.Request.Context(), token)
 	if err != nil || strings.TrimSpace(principal.Subject) == "" || strings.TrimSpace(principal.TenantID) == "" {
-		return authz.AdminPrincipal{}, NewAPIError(ErrorInvalidAdminCredentials, "", "")
+		return authz.AdminPrincipal{}, adminAuthenticationError(err)
 	}
 	return principal, nil
+}
+
+func writeAdminAuthenticationError(c *gin.Context, err error) {
+	writeAPIError(c, adminAuthenticationError(err))
+}
+
+func adminAuthenticationError(err error) *APIError {
+	if errors.Is(err, auth.ErrAdminIdentityUnavailable) {
+		return NewAPIError(ErrorDependencyUnavailable, "", "")
+	}
+	return NewAPIError(ErrorInvalidAdminCredentials, "", "")
 }
 
 func writeAdminKeyError(c *gin.Context, err error) {
