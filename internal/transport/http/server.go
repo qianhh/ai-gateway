@@ -76,7 +76,7 @@ func newServerWithModels(cfg config.Config, executor handler.ChatCompletionExecu
 	if maxConcurrentStreams == 0 {
 		maxConcurrentStreams = config.DefaultMaxConcurrentStreams
 	}
-	s.engine = newRouterWithStreamLimits(s, cfg.MaxRequestBodyBytes, executor, authenticator, lister, adminAuthenticator, keyManager, handler.StreamLimits{
+	s.engine = newRouterWithStreamLimits(s, cfg.MaxRequestBodyBytes, executor, authenticator, lister, adminAuthenticator, keyManager, cfg.OIDCSPACallbackURL, handler.StreamLimits{
 		UpstreamConnectTimeout: upstreamConnectTimeout,
 		FirstByteTimeout:       streamFirstByteTimeout,
 		IdleTimeout:            streamIdleTimeout,

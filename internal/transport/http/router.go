@@ -2,6 +2,10 @@ package http
 
 import (
 	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -27,12 +31,13 @@ func newRouter(state HealthState, maxRequestBodyBytes int64, executor handler.Ch
 	return newRouterWithModels(state, maxRequestBodyBytes, executor, nil, nil)
 }
 
-func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister, adminAuthenticator handler.AdminAuthenticator, keyManager handler.AdminKeyManager, limits handler.StreamLimits) *gin.Engine {
+func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister, adminAuthenticator handler.AdminAuthenticator, keyManager handler.AdminKeyManager, spaCallbackURL string, limits handler.StreamLimits) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	router := gin.New()
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
 		handler.WriteInternalError(c)
 	}))
+	router.Use(adminCORS(spaOrigin(spaCallbackURL)))
 	router.GET("/healthz", handler.Liveness)
 	router.GET("/readyz", handler.Readiness(state))
 	router.POST("/v1/chat/completions", handler.ChatCompletionsWithAuthAndStreamLimits(executor, maxRequestBodyBytes, authenticator, limits))
@@ -46,7 +51,8 @@ func newRouterWithStreamLimits(state HealthState, maxRequestBodyBytes int64, exe
 		oidcLogin = configured
 	}
 	router.GET("/admin/v1/auth/login", handler.AdminOIDCLogin(oidcLogin))
-	router.GET("/admin/v1/auth/callback", handler.AdminOIDCCallback(oidcLogin))
+	router.GET("/admin/v1/auth/callback", handler.AdminOIDCCallbackToSPA(oidcLogin, spaCallbackURL))
+	router.GET("/admin/v1/auth/session", handler.AdminSession(adminAuthenticator))
 	router.POST("/admin/v1/auth/logout", handler.AdminOIDCLogout(oidcLogin))
 	return router
 }
@@ -57,7 +63,7 @@ func NewRouterWithModels(state HealthState, executor handler.ChatCompletionExecu
 }
 
 func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor handler.ChatCompletionExecutor, authenticator handler.APIKeyAuthenticator, lister handler.ModelLister) *gin.Engine {
-	return newRouterWithStreamLimits(state, maxRequestBodyBytes, executor, authenticator, lister, nil, nil, handler.StreamLimits{
+	return newRouterWithStreamLimits(state, maxRequestBodyBytes, executor, authenticator, lister, nil, nil, "", handler.StreamLimits{
 		UpstreamConnectTimeout: config.DefaultUpstreamConnectTimeout,
 		FirstByteTimeout:       config.DefaultStreamFirstByteTimeout,
 		IdleTimeout:            config.DefaultStreamIdleTimeout,
@@ -66,4 +72,74 @@ func newRouterWithModels(state HealthState, maxRequestBodyBytes int64, executor 
 		MaxConcurrentStreams:   config.DefaultMaxConcurrentStreams,
 		HeartbeatInterval:      15 * time.Second,
 	})
+}
+
+func spaOrigin(callbackURL string) string {
+	parsed, err := url.Parse(callbackURL)
+	if err != nil || parsed.Scheme == "" || parsed.Hostname() == "" {
+		return ""
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	hostname := strings.ToLower(parsed.Hostname())
+	port := parsed.Port()
+	if (scheme == "https" && port == "443") || (scheme == "http" && port == "80") {
+		port = ""
+	}
+	host := hostname
+	if port != "" {
+		host = net.JoinHostPort(hostname, port)
+	} else if strings.Contains(hostname, ":") {
+		host = "[" + hostname + "]"
+	}
+	return scheme + "://" + host
+}
+
+func adminCORS(allowedOrigin string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !strings.HasPrefix(c.Request.URL.Path, "/admin/v1/") {
+			c.Next()
+			return
+		}
+		origin := c.GetHeader("Origin")
+		if origin == "" {
+			c.Next()
+			return
+		}
+		c.Writer.Header().Add("Vary", "Origin")
+		if allowedOrigin == "" || origin != allowedOrigin || (c.Request.Method != http.MethodOptions && !allowedCORSMethod(c.Request.Method)) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		c.Header("Access-Control-Allow-Origin", allowedOrigin)
+		c.Header("Access-Control-Allow-Credentials", "true")
+		if c.Request.Method == http.MethodOptions {
+			c.Writer.Header().Add("Vary", "Access-Control-Request-Method")
+			c.Writer.Header().Add("Vary", "Access-Control-Request-Headers")
+			if !allowedCORSMethod(c.GetHeader("Access-Control-Request-Method")) || !allowedCORSHeaders(c.GetHeader("Access-Control-Request-Headers")) {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			c.Header("Access-Control-Allow-Methods", "GET, POST, DELETE")
+			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			c.Status(http.StatusNoContent)
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
+func allowedCORSMethod(method string) bool {
+	return method == http.MethodGet || method == http.MethodPost || method == http.MethodDelete
+}
+
+func allowedCORSHeaders(headers string) bool {
+	for _, header := range strings.Split(headers, ",") {
+		switch strings.ToLower(strings.TrimSpace(header)) {
+		case "", "authorization", "content-type":
+		default:
+			return false
+		}
+	}
+	return true
 }
