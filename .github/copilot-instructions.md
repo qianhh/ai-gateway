@@ -73,36 +73,7 @@ for _, deployment := range deployments {
 
 ## 6. GitHub Issue and Pull Request Guidelines
 
-Follow these rules when preparing or creating Issues and Pull Requests, regardless of whether you use the GitHub CLI, GitHub tools, or another interface.
-
-### 1. Pre-flight Checks and Confirmation
-- Confirm the intended target repository before creating anything. In a fork or when the target is ambiguous, explicitly select the intended repository; for `gh`, use `-R <owner>/<repo>`.
-- Before specifying labels, check that each label exists in the target repository. With `gh`, run `gh label list` for that repository; with another interface, inspect the target repository's labels there. Omit labels when none are requested.
-- Before executing any create command or equivalent action, show the user a preview of the proposed **title**, **labels** (or none), and complete **body**. Wait for explicit confirmation; do not create the Issue or PR before receiving it.
-- Remove secrets, tokens, database connection strings, and local machine absolute paths from all submitted content. Do not invent affected paths, reproduction details, test results, or acceptance criteria.
-
-### 2. Issue Content
-- Use a concise Conventional Commits-style title (for example, `feat: ...`, `fix: ...`, or `chore: ...`).
-- Write the body in Markdown. Cover **Context / Problem Description**, **Affected Modules / Paths** when known, and **Steps to Reproduce** for bugs or **Acceptance Criteria** for features. Adapt the sections to the issue type without omitting information needed to understand or act on it.
-- If the repository has an applicable Issue template, inspect and follow it.
-
-### 3. Pull Request Content
-- Follow the PR title format in Section 8.
-- Before drafting a PR body, inspect `.github/pull_request_template.md` and `.github/PULL_REQUEST_TEMPLATE/` if present. Use the applicable template and preserve its headings, comments, checklist items, and ordering; replace placeholders with accurate details rather than substituting a generic body.
-- Include concise validation evidence: exact commands and their results, or clearly state which relevant checks were not run and why. Keep the template's existing sections and checklists intact.
-
-### 4. `gh` CLI Rules
-- Never pass a multi-line body directly through `--body`. Write it to a temporary file outside the repository, use `--body-file`, and clean it up even if the command fails. Use a quoted heredoc delimiter so Markdown, quotes, and code blocks are preserved literally. For example:
-  ```bash
-  # Assume title and repo contain the confirmed title and target repository.
-  body_file="$(mktemp "$TMPDIR/ai-gateway-issue.XXXXXX")"
-  trap 'rm -f "$body_file"' EXIT
-  cat > "$body_file" <<'EOF'
-  <Complete Issue body>
-  EOF
-  gh issue create --title "$title" --body-file "$body_file" -R "$repo"
-  ```
-- For PRs, use the same temporary-file pattern with `gh pr create --title "$title" --body-file "$body_file"`; use `-R "$repo"` when needed to target the correct repository.
+Use the project skill at `.agents/skills/github-issue-pr/SKILL.md` whenever preparing or creating GitHub Issues or pull requests. It defines the workflow for target repository and label checks, Issue content, PR template use, CLI body files, and the required user preview and confirmation before creation. Use concise Conventional Commits-style Issue titles, such as `feat(scope): ...` or `fix(scope): ...`.
 
 ## 7. Commit Contents
 
@@ -124,7 +95,3 @@ Examples:
 - `cmd/gateway: add new flag to enable experimental feature`
 
 Keep descriptions concise.
-
-## 9. Git Commit Rules
-- When running `git commit`, NEVER append `Co-authored-by` trailers.
-- NEVER use `--no-verify` or `-n` when running `git commit`.
