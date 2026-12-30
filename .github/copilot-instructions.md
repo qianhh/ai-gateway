@@ -8,7 +8,7 @@
 
 ## 2. Go Language Guardrails
 - **Do Not Touch Dependencies**: Unless explicitly instructed to add a new library, **never modify `go.mod` or `go.sum`**, and do not run `go mod tidy` or `go get -u`.
-- **Go Formatting**: Use `gofmt` as the canonical formatter. When imports are added or removed, use `goimports` to organize them and verify the result with `gofmt`. Format only Go files changed for the current task; never reformat the entire repository or untouched files. If a required formatter is unavailable, report it.
+- **Go Formatting**: Use `gofmt` as the canonical formatter. When imports are added or removed, use `goimports` to organize them and verify the result with `gofmt`. Format only Go files changed for the current task; never reformat the entire repository or untouched files. If a required formatter is unavailable, report it. Prefer multiline formatting for struct literals that initialize multiple fields, with one field per line. Prefer splitting function signatures across lines when the declaration would be difficult to scan on one line or exceed 100 columns.
 - **Protect Exported Signatures**: Unless explicitly requested, do not alter existing exported struct fields, function signatures, or interface definitions.
 - **Targeted Unit Tests Only**: Only add `*_test.go` test cases for newly added or modified logic (prefer Table-Driven Tests). Do not rewrite existing unrelated tests.
 
